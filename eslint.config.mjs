@@ -9,6 +9,6 @@ const compat = new FlatCompat({
   baseDirectory: __dirname,
 });
 
-const eslintConfig = [{ ignores: ["public/wasm/compiler/**"] }, ...compat.extends("next/core-web-vitals", "next/typescript")];
+const eslintConfig = [{ ignores: ["public/wasm/compiler/**", ".next/**", "desktop/**", "android/**", "integrations/**", "_backup-upgrade/**"] }, ...compat.extends("next/core-web-vitals", "next/typescript")];
 
 export default eslintConfig;
