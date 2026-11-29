@@ -3,11 +3,25 @@ package ru.studyhub.app.ui.screens
 import android.Manifest
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import ru.studyhub.app.notifications.DigestScheduler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -81,6 +95,21 @@ fun SettingsScreen(
 ) {
   val colors = StudyHubThemeColors.current
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+  var ignoringBattery by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
+  var exactAlarmsAllowed by remember { mutableStateOf(DigestScheduler.canUseExactAlarms(context)) }
+
+  DisposableEffect(lifecycleOwner, context) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        ignoringBattery = isIgnoringBatteryOptimizations(context)
+        exactAlarmsAllowed = DigestScheduler.canUseExactAlarms(context)
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
   val syncTimeLabel = if (session.lastSyncAt > 0L) {
     Instant.ofEpochMilli(session.lastSyncAt)
       .atZone(ZoneId.systemDefault())
@@ -302,6 +331,40 @@ fun SettingsScreen(
           ) {
             Text("Проверить уведомление")
           }
+
+          HorizontalDivider(color = colors.line)
+
+          if (!ignoringBattery || !exactAlarmsAllowed) {
+            Text(
+              text = "Чтобы утренние и вечерние сводки приходили вовремя и не усыплялись системой (особенно на Xiaomi / MIUI), разреши фоновую работу:",
+              style = MaterialTheme.typography.labelMedium,
+              color = colors.urgent,
+            )
+            if (!ignoringBattery) {
+              OutlinedButton(
+                onClick = { openBatteryOptimizationSettings(context) },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Text("Отключить ограничения батареи")
+              }
+            }
+            if (!exactAlarmsAllowed) {
+              OutlinedButton(
+                onClick = { openExactAlarmSettings(context) },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Text("Разрешить точные будильники")
+              }
+            }
+          } else {
+            Text(
+              text = "Точные будильники и фоновый режим разрешены",
+              style = MaterialTheme.typography.labelMedium,
+              color = colors.accent,
+            )
+          }
         }
       }
     }
@@ -397,4 +460,39 @@ fun SettingsScreen(
 
     item { Spacer(modifier = Modifier.height(64.dp)) }
   }
+}
+
+private fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+  val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+  return pm.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+private fun openBatteryOptimizationSettings(context: Context) {
+  val packageUri = Uri.parse("package:${context.packageName}")
+  val directIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, packageUri).apply {
+    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+  }
+  val fallbackIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri).apply {
+    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+  }
+  runCatching { context.startActivity(directIntent) }
+    .onFailure { runCatching { context.startActivity(fallbackIntent) } }
+}
+
+private fun openExactAlarmSettings(context: Context) {
+  val packageUri = Uri.parse("package:${context.packageName}")
+  val directIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, packageUri).apply {
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+  } else {
+    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri).apply {
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+  }
+  val fallbackIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri).apply {
+    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+  }
+  runCatching { context.startActivity(directIntent) }
+    .onFailure { runCatching { context.startActivity(fallbackIntent) } }
 }

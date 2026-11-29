@@ -375,6 +375,8 @@ data class AuthSession(
   val notifEveningEnabled: Boolean = true,
   val notifEveningHour: Int = 20,
   val notifEveningMinute: Int = 0,
+  val lastMorningDigestDate: String = "",
+  val lastEveningDigestDate: String = "",
 ) {
   val isLoggedIn: Boolean get() = token.isNotBlank()
 }

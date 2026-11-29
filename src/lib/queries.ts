@@ -3,6 +3,8 @@ import { subjectProgress, subtaskProgress } from "./progress";
 import { startOfDay, addDays, endOfDay } from "date-fns";
 import { expandEvents } from "./schedule";
 import { dayKey } from "./utils";
+import { parseSectionsJson } from "./pdf-outline";
+import { courseProgress, pickNextTopic, type PlanCourse } from "./study-plan";
 
 export async function getDashboard(userId: string) {
   const today = startOfDay(new Date());
@@ -13,7 +15,7 @@ export async function getDashboard(userId: string) {
   // Границы «сегодня» по Москве — сервер Vercel живёт в UTC
   const mskStart = new Date(`${dayKey(now)}T00:00:00+03:00`);
   const mskEnd = addDays(mskStart, 1);
-  const [subjects, tasks, questionCounts, notes, dueCount, newCount, events, activity, recentTopics] = await Promise.all([
+  const [subjects, tracks, tasks, questionCounts, notes, dueCount, newCount, events, activity, recentTopics] = await Promise.all([
     prisma.subject.findMany({
       where: { userId, archived: false, selfStudy: false },
       select: {
@@ -25,8 +27,26 @@ export async function getDashboard(userId: string) {
         type: true,
         questions: { select: { status: true } },
         tasks: { select: { status: true } },
+        lectures: {
+          orderBy: [{ sortOrder: "asc" }, { number: "asc" }, { createdAt: "asc" }],
+          select: { id: true, number: true, sortOrder: true, title: true, status: true, sections: true, studiedAt: true, updatedAt: true },
+        },
       },
       orderBy: [{ examDate: { sort: "asc", nulls: "last" } }, { updatedAt: "desc" }],
+    }),
+    prisma.subject.findMany({
+      where: { userId, archived: false, selfStudy: true },
+      select: {
+        id: true,
+        name: true,
+        emoji: true,
+        color: true,
+        examDate: true,
+        lectures: {
+          orderBy: [{ sortOrder: "asc" }, { number: "asc" }, { createdAt: "asc" }],
+          select: { id: true, number: true, sortOrder: true, title: true, status: true, sections: true, studiedAt: true, updatedAt: true },
+        },
+      },
     }),
     prisma.task.findMany({
       where: { userId, status: { not: "CANCELLED" } },
@@ -86,23 +106,86 @@ export async function getDashboard(userId: string) {
   const learnedQuestions = questionCounts.find((c) => c.status === "LEARNED")?._count._all ?? 0;
   const reviewQuestions = questionCounts.find((c) => c.status === "REVIEW")?._count._all ?? 0;
 
-  return {
-    subjects: subjects.map((s) => ({
+  const planCourses: PlanCourse[] = [
+    ...subjects.map((s) => ({
       id: s.id,
       name: s.name,
       emoji: s.emoji,
       color: s.color,
+      selfStudy: false,
       examDate: s.examDate,
-      questionsTotal: s.questions.length,
-      questionsLeft: s.questions.filter((q) => q.status !== "LEARNED").length,
-      questionsLearned: s.questions.filter((q) => q.status === "LEARNED").length,
-      progress: subjectProgress({ questions: s.questions, tasks: s.tasks }),
-      type: s.type,
-      next: (() => {
-        const t = nextDue.get(s.id);
-        return t ? { kind: t.kind, title: t.title, dueDate: t.dueDate } : null;
-      })(),
+      topics: s.lectures.map((l) => ({
+        id: l.id,
+        number: l.number,
+        sortOrder: l.sortOrder,
+        title: l.title,
+        status: l.status,
+        sections: parseSectionsJson(l.sections),
+        studiedAt: l.studiedAt,
+        updatedAt: l.updatedAt,
+      })),
     })),
+    ...tracks.map((s) => ({
+      id: s.id,
+      name: s.name,
+      emoji: s.emoji,
+      color: s.color,
+      selfStudy: true,
+      examDate: s.examDate,
+      topics: s.lectures.map((l) => ({
+        id: l.id,
+        number: l.number,
+        sortOrder: l.sortOrder,
+        title: l.title,
+        status: l.status,
+        sections: parseSectionsJson(l.sections),
+        studiedAt: l.studiedAt,
+        updatedAt: l.updatedAt,
+      })),
+    })),
+  ];
+
+  const nextStudy = pickNextTopic(planCourses, now);
+  const subjectTopicsMap = new Map(
+    planCourses.slice(0, subjects.length).map((c) => [c.id, courseProgress(c.topics)]),
+  );
+
+  return {
+    subjects: subjects.map((s) => {
+      const tp = subjectTopicsMap.get(s.id);
+      return {
+        id: s.id,
+        name: s.name,
+        emoji: s.emoji,
+        color: s.color,
+        examDate: s.examDate,
+        questionsTotal: s.questions.length,
+        questionsLeft: s.questions.filter((q) => q.status !== "LEARNED").length,
+        questionsLearned: s.questions.filter((q) => q.status === "LEARNED").length,
+        lecturesTotal: tp?.total ?? 0,
+        lecturesLearned: tp?.learned ?? 0,
+        progress: subjectProgress({ questions: s.questions, tasks: s.tasks }),
+        type: s.type,
+        next: (() => {
+          const t = nextDue.get(s.id);
+          return t ? { kind: t.kind, title: t.title, dueDate: t.dueDate } : null;
+        })(),
+      };
+    }),
+    nextStudy: nextStudy
+      ? {
+          courseId: nextStudy.course.id,
+          courseName: nextStudy.course.name,
+          courseEmoji: nextStudy.course.emoji,
+          courseColor: nextStudy.course.color,
+          topicId: nextStudy.topic.id,
+          topicNumber: nextStudy.topic.number,
+          topicTitle: nextStudy.topic.title,
+          sectionsDone: nextStudy.topic.sections.filter((x) => x.done).length,
+          sectionsTotal: nextStudy.topic.sections.length,
+          reason: nextStudy.reason,
+        }
+      : null,
     openTasks: open,
     doneThisWeek,
     overdue,

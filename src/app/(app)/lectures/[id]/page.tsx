@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { format } from "date-fns";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/session";
+import { parseSectionsJson } from "@/lib/pdf-outline";
 import { LectureView } from "@/components/lectures/lecture-view";
 
 // Распознавание фото тетради (ИИ со зрением) может занять до минуты
@@ -15,11 +16,14 @@ export default async function LecturePage({ params }: { params: Promise<{ id: st
     select: {
       id: true,
       number: true,
+      sortOrder: true,
       title: true,
       date: true,
+      status: true,
+      sections: true,
       summary: true,
       transcript: true,
-      subject: { select: { id: true, name: true, emoji: true, color: true, selfStudy: true } },
+      subject: { select: { id: true, name: true, emoji: true, color: true, selfStudy: true, examDate: true } },
       attachments: { orderBy: { createdAt: "asc" }, select: { id: true, originalName: true, mimeType: true, size: true } },
       interactives: { orderBy: { createdAt: "asc" }, select: { id: true, title: true, description: true, updatedAt: true } },
       questions: {
@@ -42,21 +46,29 @@ export default async function LecturePage({ params }: { params: Promise<{ id: st
     },
   });
   if (!lecture) notFound();
-  const [prev, next] = await Promise.all([
-    prisma.lecture.findFirst({
-      where: { subjectId: lecture.subject.id, userId: user.id, number: { lt: lecture.number ?? 0 } },
-      orderBy: { number: "desc" },
-      select: { id: true, number: true, title: true },
-    }),
-    prisma.lecture.findFirst({
-      where: { subjectId: lecture.subject.id, userId: user.id, number: { gt: lecture.number ?? 0 } },
-      orderBy: { number: "asc" },
-      select: { id: true, number: true, title: true },
-    }),
-  ]);
+
+  const ordered = await prisma.lecture.findMany({
+    where: { subjectId: lecture.subject.id, userId: user.id },
+    orderBy: [{ sortOrder: "asc" }, { number: "asc" }, { createdAt: "asc" }],
+    select: { id: true, number: true, title: true },
+  });
+  const idx = ordered.findIndex((item) => item.id === lecture.id);
+  const prev = idx > 0 ? ordered[idx - 1] : null;
+  const next = idx >= 0 && idx < ordered.length - 1 ? ordered[idx + 1] : null;
+
   return (
     <LectureView
-      lecture={JSON.parse(JSON.stringify({ ...lecture, date: lecture.date ? format(lecture.date, "yyyy-MM-dd") : "" }))}
+      lecture={JSON.parse(
+        JSON.stringify({
+          ...lecture,
+          sections: parseSectionsJson(lecture.sections),
+          date: lecture.date ? format(lecture.date, "yyyy-MM-dd") : "",
+          subject: {
+            ...lecture.subject,
+            examDate: lecture.subject.examDate ? lecture.subject.examDate.toISOString() : null,
+          },
+        }),
+      )}
       prev={prev}
       next={next}
     />

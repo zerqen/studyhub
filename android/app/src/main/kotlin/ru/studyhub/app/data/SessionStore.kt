@@ -30,6 +30,8 @@ class SessionStore(private val context: Context) {
     private val KEY_NOTIF_EVENING_ENABLED = booleanPreferencesKey("notif_evening_enabled")
     private val KEY_NOTIF_EVENING_HOUR = intPreferencesKey("notif_evening_hour")
     private val KEY_NOTIF_EVENING_MIN = intPreferencesKey("notif_evening_min")
+    private val KEY_LAST_MORNING_DIGEST_DATE = stringPreferencesKey("last_morning_digest_date")
+    private val KEY_LAST_EVENING_DIGEST_DATE = stringPreferencesKey("last_evening_digest_date")
   }
 
   val sessionFlow: Flow<AuthSession> = context.sessionDataStore.data.map { p ->
@@ -49,6 +51,8 @@ class SessionStore(private val context: Context) {
       notifEveningEnabled = p[KEY_NOTIF_EVENING_ENABLED] ?: true,
       notifEveningHour = p[KEY_NOTIF_EVENING_HOUR] ?: 20,
       notifEveningMinute = p[KEY_NOTIF_EVENING_MIN] ?: 0,
+      lastMorningDigestDate = p[KEY_LAST_MORNING_DIGEST_DATE].orEmpty(),
+      lastEveningDigestDate = p[KEY_LAST_EVENING_DIGEST_DATE].orEmpty(),
     )
   }
 
@@ -94,12 +98,33 @@ class SessionStore(private val context: Context) {
     eveningMinute: Int,
   ) {
     context.sessionDataStore.edit { p ->
+      val morningChanged =
+        (p[KEY_NOTIF_MORNING_ENABLED] ?: true) != morningEnabled ||
+          (p[KEY_NOTIF_MORNING_HOUR] ?: 8) != morningHour ||
+          (p[KEY_NOTIF_MORNING_MIN] ?: 0) != morningMinute
+      val eveningChanged =
+        (p[KEY_NOTIF_EVENING_ENABLED] ?: true) != eveningEnabled ||
+          (p[KEY_NOTIF_EVENING_HOUR] ?: 20) != eveningHour ||
+          (p[KEY_NOTIF_EVENING_MIN] ?: 0) != eveningMinute
+
       p[KEY_NOTIF_MORNING_ENABLED] = morningEnabled
       p[KEY_NOTIF_MORNING_HOUR] = morningHour
       p[KEY_NOTIF_MORNING_MIN] = morningMinute
       p[KEY_NOTIF_EVENING_ENABLED] = eveningEnabled
       p[KEY_NOTIF_EVENING_HOUR] = eveningHour
       p[KEY_NOTIF_EVENING_MIN] = eveningMinute
+
+      if (morningChanged) p[KEY_LAST_MORNING_DIGEST_DATE] = ""
+      if (eveningChanged) p[KEY_LAST_EVENING_DIGEST_DATE] = ""
+    }
+  }
+
+  suspend fun markDigestSent(slot: String, dateIso: String) {
+    context.sessionDataStore.edit { p ->
+      when (slot) {
+        "morning" -> p[KEY_LAST_MORNING_DIGEST_DATE] = dateIso
+        "evening" -> p[KEY_LAST_EVENING_DIGEST_DATE] = dateIso
+      }
     }
   }
 

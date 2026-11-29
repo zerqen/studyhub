@@ -1,14 +1,16 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/session";
+import { parseSectionsJson } from "@/lib/pdf-outline";
 import { TrackView } from "@/components/learn/track-view";
 
 export default async function TrackPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requireUser();
   const { id } = await params;
+
   const [track, subjects] = await Promise.all([
     prisma.subject.findFirst({
-      where: { id, userId: user.id, selfStudy: true },
+      where: { id, userId: user.id },
       select: {
         id: true,
         name: true,
@@ -16,17 +18,34 @@ export default async function TrackPage({ params }: { params: Promise<{ id: stri
         color: true,
         description: true,
         archived: true,
+        selfStudy: true,
+        examDate: true,
+        type: true,
         linkedSubjectId: true,
         linkedSubject: { select: { id: true, name: true, emoji: true } },
+        attachments: {
+          where: {
+            lectureId: null,
+            OR: [{ mimeType: "application/pdf" }, { originalName: { endsWith: ".pdf", mode: "insensitive" } }],
+          },
+          orderBy: { originalName: "asc" },
+          select: { id: true, originalName: true, size: true },
+        },
         lectures: {
-          orderBy: [{ number: "asc" }, { createdAt: "asc" }],
+          orderBy: [{ sortOrder: "asc" }, { number: "asc" }, { createdAt: "asc" }],
           select: {
             id: true,
             number: true,
+            sortOrder: true,
             title: true,
+            status: true,
+            sections: true,
             summary: true,
+            studiedAt: true,
             updatedAt: true,
             _count: { select: { questions: true, interactives: true, attachments: true } },
+            attachments: { select: { mimeType: true, originalName: true } },
+            questions: { select: { status: true } },
           },
         },
         interactives: {
@@ -53,21 +72,34 @@ export default async function TrackPage({ params }: { params: Promise<{ id: stri
         },
       },
     }),
-    prisma.subject.findMany({ where: { userId: user.id, selfStudy: false, archived: false }, orderBy: { name: "asc" }, select: { id: true, name: true, emoji: true } }),
+    prisma.subject.findMany({
+      where: { userId: user.id, selfStudy: false, archived: false },
+      orderBy: { name: "asc" },
+      select: { id: true, name: true, emoji: true },
+    }),
   ]);
+
   if (!track) notFound();
 
-  // Конспект целиком не нужен — только есть ли он и сколько в нём текста
-  const topics = track.lectures.map((l) => ({
-    id: l.id,
-    number: l.number,
-    title: l.title,
-    words: l.summary.trim() ? l.summary.trim().split(/\s+/).length : 0,
-    questions: l._count.questions,
-    interactives: l._count.interactives,
-    files: l._count.attachments,
-    updatedAt: l.updatedAt.toISOString(),
-  }));
+  const topics = track.lectures.map((l) => {
+    const pdfs = l.attachments.filter((a) => a.mimeType.includes("pdf") || a.originalName.toLowerCase().endsWith(".pdf")).length;
+    return {
+      id: l.id,
+      number: l.number,
+      sortOrder: l.sortOrder,
+      title: l.title,
+      status: l.status,
+      sections: parseSectionsJson(l.sections),
+      words: l.summary.trim() ? l.summary.trim().split(/\s+/).length : 0,
+      questionsTotal: l._count.questions,
+      questionsLearned: l.questions.filter((q) => q.status === "LEARNED").length,
+      interactives: l._count.interactives,
+      files: l._count.attachments,
+      pdfs,
+      studiedAt: l.studiedAt ? l.studiedAt.toISOString() : null,
+      updatedAt: l.updatedAt.toISOString(),
+    };
+  });
 
   return (
     <TrackView
@@ -78,10 +110,13 @@ export default async function TrackPage({ params }: { params: Promise<{ id: stri
         color: track.color,
         description: track.description,
         archived: track.archived,
+        selfStudy: track.selfStudy,
+        examDate: track.examDate ? track.examDate.toISOString() : null,
         linkedSubjectId: track.linkedSubjectId,
         linkedSubject: track.linkedSubject,
       }}
       topics={topics}
+      unlinkedPdfs={track.attachments}
       interactives={track.interactives.map((i) => ({ ...i, updatedAt: i.updatedAt.toISOString() }))}
       questions={JSON.parse(JSON.stringify(track.questions))}
       subjects={subjects}

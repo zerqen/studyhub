@@ -6,11 +6,12 @@ import { useRouter } from "next/navigation";
 import { Archive, ArchiveRestore, ArrowUpRight, GraduationCap, GripVertical, Headphones, ListChecks, Image as ImageIcon, MonitorPlay, MoreHorizontal, Pencil, Plus, Printer, Search, Sigma, Trash2 } from "lucide-react";
 import { archiveSubject, deleteSubject } from "@/actions/subjects";
 import { deleteQuestions, reorderQuestions, updateQuestion } from "@/actions/questions";
-import { SUBJECT_TYPES, labelOf } from "@/lib/constants";
+import { LECTURE_STATUSES, SUBJECT_TYPES, labelOf, lectureStatusTone } from "@/lib/constants";
+import { topicPaceText } from "@/lib/study-plan";
 import { cn, daysUntil, formatDate, isOverdue } from "@/lib/utils";
 import { Button } from "../ui/button";
 import { Modal, ConfirmDialog } from "../ui/modal";
-import { ProgressBar } from "../ui/badge";
+import { Badge, ProgressBar } from "../ui/badge";
 import { EmptyState } from "../ui/empty";
 import { useToast } from "../ui/toast";
 import { SubjectForm } from "./subject-form";
@@ -52,7 +53,19 @@ export type SubjectData = {
   interactives: InteractiveCard[];
   /** Направления «Изучаю», связанные с предметом */
   tracks: { id: string; name: string; emoji: string; color: string; topics: number }[];
-  lectures: { id: string; number: number | null; title: string; date: string | null; questions: number; photos: number; media: number }[];
+  lectures: {
+    id: string;
+    number: number | null;
+    title: string;
+    date: string | null;
+    status: string;
+    sectionsDone: number;
+    sectionsTotal: number;
+    questions: number;
+    pdfs: number;
+    photos: number;
+    media: number;
+  }[];
 };
 
 const tabs = [
@@ -150,6 +163,23 @@ export function SubjectWorkspace({
 
   const split = questionSplit(subject.questions.map((q) => ({ status: statusOver[q.id] ?? q.status, srsReps: q.srsReps })));
   const pace = paceText(split, subject.examDate ? d : null);
+  const lectureCounts = useMemo(() => {
+    let learned = 0;
+    let inProgress = 0;
+    let review = 0;
+    let sectionsDone = 0;
+    let sectionsTotal = 0;
+    for (const l of subject.lectures) {
+      if (l.status === "LEARNED") learned++;
+      else if (l.status === "IN_PROGRESS") inProgress++;
+      else if (l.status === "REVIEW") review++;
+      sectionsDone += l.sectionsDone;
+      sectionsTotal += l.sectionsTotal;
+    }
+    const total = subject.lectures.length;
+    return { total, learned, inProgress, review, notStarted: total - learned - inProgress - review, sectionsDone, sectionsTotal };
+  }, [subject.lectures]);
+  const lecturePace = topicPaceText(lectureCounts.total - lectureCounts.learned, subject.examDate ? d : null);
   const isDone = (t: { id: string; status: string }) => doneIds[t.id] ?? t.status === "DONE";
   const openTasks = subject.tasks.filter((t) => !isDone(t) && t.status !== "CANCELLED");
   const doneTasks = subject.tasks.filter((t) => isDone(t)).sort((a, b) => (b.dueDate ?? "").localeCompare(a.dueDate ?? ""));
@@ -305,9 +335,28 @@ export function SubjectWorkspace({
                 </Link>
               </>
             ) : (
-              <button type="button" onClick={() => setOpen("import")} className="h-[42px] rounded-[10px] bg-accent px-[18px] text-sm font-semibold text-accent-fg transition-colors hover:bg-accent/90">
-                + Билеты
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {subject.lectures.length ? (
+                  <Link
+                    href={`/learn/${subject.id}`}
+                    className="inline-flex h-[42px] items-center rounded-[10px] bg-accent px-[18px] text-sm font-semibold text-accent-fg transition-colors hover:bg-accent/90"
+                  >
+                    Ботать темы →
+                  </Link>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setOpen("import")}
+                  className={cn(
+                    "h-[42px] rounded-[10px] px-[18px] text-sm font-semibold transition-colors",
+                    subject.lectures.length
+                      ? "border border-line bg-surface text-fg hover:bg-subtle"
+                      : "bg-accent text-accent-fg hover:bg-accent/90",
+                  )}
+                >
+                  + Билеты
+                </button>
+              </div>
             )}
             <div className="relative">
               <button
@@ -391,11 +440,43 @@ export function SubjectWorkspace({
                 </span>
               </div>
             </>
+          ) : lectureCounts.total > 0 ? (
+            <>
+              <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1.5">
+                <span className="text-sm">
+                  <b className="font-semibold">Изучено тем: {lectureCounts.learned}</b>{" "}
+                  <span className="text-muted">
+                    из {lectureCounts.total}
+                    {lectureCounts.sectionsTotal > 0 ? ` · ${lectureCounts.sectionsDone}/${lectureCounts.sectionsTotal} §` : ""}
+                  </span>
+                </span>
+                {lecturePace ? <span className="text-[13px] text-muted">{lecturePace}</span> : null}
+              </div>
+              <div className="flex h-2 overflow-hidden rounded-full bg-[#E7E3DA] dark:bg-subtle">
+                <span className="bg-success transition-[width] duration-500" style={{ width: `${(lectureCounts.learned / lectureCounts.total) * 100}%` }} />
+                <span className="bg-accent transition-[width] duration-500" style={{ width: `${(lectureCounts.inProgress / lectureCounts.total) * 100}%` }} />
+                <span className="bg-warning transition-[width] duration-500" style={{ width: `${(lectureCounts.review / lectureCounts.total) * 100}%` }} />
+              </div>
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
+                <span className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-sm bg-success" /> изучено {lectureCounts.learned}
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-sm bg-accent" /> изучаю {lectureCounts.inProgress}
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-sm bg-warning" /> повторить {lectureCounts.review}
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-sm border border-line bg-[#E7E3DA] dark:bg-subtle" /> не начато {lectureCounts.notStarted}
+                </span>
+              </div>
+            </>
           ) : (
             <>
               <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1.5">
                 <b className="text-sm font-semibold">Вопросов пока нет</b>
-                <span className="text-[13px] text-muted">Импортируй билеты — здесь появится прогресс и темп</span>
+                <span className="text-[13px] text-muted">Импортируй билеты или загрузи PDF в «Изучаю» — здесь появится прогресс</span>
               </div>
               <div className="h-2 rounded-full bg-[#E7E3DA] dark:bg-subtle" aria-hidden />
             </>
@@ -746,17 +827,22 @@ export function SubjectWorkspace({
                 <h2 id="m-lect" className="heading text-xl">
                   Лекции
                 </h2>
-                {subject.tracks.length ? (
-                  <span className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs text-muted">Доп. темы:</span>
-                    {subject.tracks.map((t) => (
-                      <Link key={t.id} href={`/learn/${t.id}`} className="inline-flex items-center gap-1 rounded-full border border-line px-2.5 py-0.5 text-xs transition-colors hover:bg-subtle">
-                        <span className="font-medium">{t.name}</span>
-                        <span className="text-muted">{t.topics}</span>
-                      </Link>
-                    ))}
-                  </span>
-                ) : null}
+                <div className="flex flex-wrap items-center gap-3">
+                  <Link href={`/learn/${subject.id}`} className="text-xs font-medium text-accent hover:underline">
+                    План в «Изучаю» →
+                  </Link>
+                  {subject.tracks.length ? (
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs text-muted">Доп. темы:</span>
+                      {subject.tracks.map((t) => (
+                        <Link key={t.id} href={`/learn/${t.id}`} className="inline-flex items-center gap-1 rounded-full border border-line px-2.5 py-0.5 text-xs transition-colors hover:bg-subtle">
+                          <span className="font-medium">{t.name}</span>
+                          <span className="text-muted">{t.topics}</span>
+                        </Link>
+                      ))}
+                    </span>
+                  ) : null}
+                </div>
               </div>
               <ul>
                 {subject.lectures.map((l) => (
@@ -766,9 +852,18 @@ export function SubjectWorkspace({
                         {l.number ?? "·"}
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-medium">{l.title}</span>
-                        <span className="flex flex-wrap items-center gap-x-3 text-xs text-muted">
+                        <span className="flex flex-wrap items-center gap-2">
+                          <span className="min-w-0 truncate text-sm font-medium">{l.title}</span>
+                          <Badge tone={lectureStatusTone(l.status)}>{labelOf(LECTURE_STATUSES, l.status)}</Badge>
+                        </span>
+                        <span className="mt-0.5 flex flex-wrap items-center gap-x-3 text-xs text-muted">
                           {l.date ? <span>{formatDate(l.date, "d MMMM")}</span> : null}
+                          {l.pdfs ? <span>{l.pdfs} PDF</span> : null}
+                          {l.sectionsTotal ? (
+                            <span>
+                              {l.sectionsDone}/{l.sectionsTotal} §
+                            </span>
+                          ) : null}
                           {l.media ? (
                             <span className="inline-flex items-center gap-1">
                               <Headphones className="h-3 w-3" /> запись

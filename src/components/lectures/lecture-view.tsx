@@ -3,12 +3,33 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Check, ChevronLeft, ChevronRight, Eye, Headphones, Image as ImageIcon, Loader2, Maximize2, MonitorPlay, Pencil, Play, Plus, ScanText, Sparkles, Trash2, X } from "lucide-react";
-import { deleteLecture, saveLectureSummary } from "@/actions/lectures";
+import {
+  ArrowUpRight,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  FileText,
+  Headphones,
+  Image as ImageIcon,
+  Loader2,
+  Maximize2,
+  MonitorPlay,
+  Pencil,
+  Play,
+  Plus,
+  ScanText,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
+import { deleteLecture, extractLecturePdfText, saveLectureSummary, setLectureStatus } from "@/actions/lectures";
 import { recognizePhoto } from "@/actions/ai";
 import { transcriptPlainText } from "@/lib/transcript";
-import { QUESTION_STATUSES, labelOf, questionStatusTone } from "@/lib/constants";
-import { cn, formatDate } from "@/lib/utils";
+import { LECTURE_STATUSES, QUESTION_STATUSES, labelOf, questionStatusTone, type LectureStatus } from "@/lib/constants";
+import type { TopicSection } from "@/lib/pdf-outline";
+import { untilText } from "@/lib/subject-view";
+import { cn, daysUntil, formatDate } from "@/lib/utils";
 import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import { ConfirmDialog, Modal } from "../ui/modal";
@@ -24,6 +45,8 @@ import { QuestionGenerator } from "../ai/question-generator";
 import { callWithWait, useAiEnabled } from "../ai/use-ai";
 import { InteractiveFrame } from "../interactive/interactive-frame";
 import { InteractiveForm } from "../interactive/interactive-form";
+import { PdfReader } from "./pdf-reader";
+import { SectionsChecklist } from "./sections-checklist";
 
 type FileItem = { id: string; originalName: string; mimeType: string; size: number };
 
@@ -32,9 +55,11 @@ type LectureData = {
   number: number | null;
   title: string;
   date: string;
+  status: string;
+  sections: TopicSection[];
   summary: string;
   transcript: string;
-  subject: { id: string; name: string; emoji: string; color: string; selfStudy?: boolean };
+  subject: { id: string; name: string; emoji: string; color: string; selfStudy?: boolean; examDate?: string | null };
   attachments: FileItem[];
   interactives: { id: string; title: string; description: string; updatedAt: string }[];
   questions: StudyQuestion[];
@@ -49,8 +74,22 @@ export function LectureView({ lecture, prev, next }: { lecture: LectureData; pre
   const [training, setTraining] = useState(false);
   const [viewer, setViewer] = useState<number | null>(null);
   const [transcript, setTranscript] = useState(lecture.transcript);
-  const [generating, setGenerating] = useState(false);
+  const [generating, setGenerating] = useState<{ text: string; hint?: string } | null>(null);
+  const [busyPdfText, setBusyPdfText] = useState(false);
   const [addingScheme, setAddingScheme] = useState(false);
+
+  const [status, setStatus] = useState<LectureStatus>((lecture.status || "NOT_STARTED") as LectureStatus);
+  const [sections, setSections] = useState<TopicSection[]>(lecture.sections);
+  const [lastLecture, setLastLecture] = useState(lecture);
+  if (lecture !== lastLecture) {
+    setLastLecture(lecture);
+    setStatus((lecture.status || "NOT_STARTED") as LectureStatus);
+    setSections(lecture.sections);
+  }
+
+  const [showMedia, setShowMedia] = useState(false);
+  const [showPhotos, setShowPhotos] = useState(false);
+
   // Конспект: актуальный текст из редактора и «перезапуск» редактора, когда ИИ дописал текст
   const summaryRef = useRef(lecture.summary);
   const [summarySeed, setSummarySeed] = useState({ key: 0, text: lecture.summary });
@@ -59,14 +98,28 @@ export function LectureView({ lecture, prev, next }: { lecture: LectureData; pre
   const router = useRouter();
   const toast = useToast();
 
-  // Тема направления «Изучаю»: без записи и фото тетради, слова — «тема»
   const topic = Boolean(lecture.subject.selfStudy);
   const noun = topic ? "Тема" : "Лекция";
-  const backHref = topic ? `/learn/${lecture.subject.id}` : `/subjects/${lecture.subject.id}?tab=lectures`;
+  const pdfs = lecture.attachments.filter((a) => a.mimeType.includes("pdf") || a.originalName.toLowerCase().endsWith(".pdf"));
   const photos = lecture.attachments.filter((a) => a.mimeType.startsWith("image/"));
   const media = lecture.attachments.filter((a) => a.mimeType.startsWith("audio/") || a.mimeType.startsWith("video/"));
-  const other = lecture.attachments.filter((a) => !photos.includes(a) && !media.includes(a));
+  const other = lecture.attachments.filter((a) => !pdfs.includes(a) && !photos.includes(a) && !media.includes(a));
   const learned = lecture.questions.filter((q) => q.status === "LEARNED").length;
+  const secDone = sections.filter((s) => s.done).length;
+  const examDays = lecture.subject.examDate ? daysUntil(lecture.subject.examDate) : null;
+
+  async function changeStatus(nextStatus: LectureStatus) {
+    if (nextStatus === status) return;
+    const prevStatus = status;
+    setStatus(nextStatus);
+    const res = await setLectureStatus(lecture.id, nextStatus);
+    if (!res.ok) {
+      setStatus(prevStatus);
+      toast.push(res.error, "err");
+      return;
+    }
+    router.refresh();
+  }
 
   /** Переносит фото тетради в конспект: каждое фото — отдельный запрос к модели со зрением */
   async function recognize(list: FileItem[]) {
@@ -95,32 +148,102 @@ export function LectureView({ lecture, prev, next }: { lecture: LectureData; pre
 
   const sourceText = [summaryRef.current.trim(), transcriptPlainText(transcript)].filter(Boolean).join("\n\n");
 
-  return (
-    <div className="mx-auto max-w-5xl">
-      <Link href={backHref} className="mb-4 inline-flex items-center gap-1 text-sm text-muted transition-colors hover:text-fg">
-        <ChevronLeft className="h-4 w-4" /> {lecture.subject.emoji} {lecture.subject.name}
-      </Link>
+  async function openGenerator() {
+    if (sourceText.length >= 80) {
+      setGenerating({ text: sourceText });
+      return;
+    }
+    if (pdfs.length > 0) {
+      setBusyPdfText(true);
+      const res = await extractLecturePdfText(lecture.id, pdfs[0].id);
+      setBusyPdfText(false);
+      if (!res.ok) {
+        toast.push(res.error, "err");
+        setGenerating({ text: sourceText });
+        return;
+      }
+      if (res.data) {
+        setGenerating({ text: res.data.text, hint: `Текст из ${res.data.filename} · ${res.data.pageCount} стр.` });
+        return;
+      }
+    }
+    setGenerating({ text: sourceText });
+  }
 
+  return (
+    <div className="mx-auto max-w-6xl">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <Link href={`/learn/${lecture.subject.id}`} className="inline-flex items-center gap-1 text-sm text-muted transition-colors hover:text-fg">
+          <ChevronLeft className="h-4 w-4" /> Изучаю · {lecture.subject.emoji} {lecture.subject.name}
+        </Link>
+        {!topic ? (
+          <Link href={`/subjects/${lecture.subject.id}`} className="inline-flex items-center gap-1 text-xs text-accent hover:underline">
+            К билетам предмета <ArrowUpRight className="h-3.5 w-3.5" />
+          </Link>
+        ) : null}
+      </div>
+
+      {/* Шапка темы со статусом */}
       <div className="card mb-5 p-5">
         <div className="flex flex-wrap items-start gap-4">
-          <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl text-lg font-semibold tabular-nums" style={{ background: `${lecture.subject.color}1a`, color: lecture.subject.color }}>
+          <span
+            className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl text-lg font-semibold tabular-nums"
+            style={{ background: `${lecture.subject.color}1a`, color: lecture.subject.color }}
+          >
             {lecture.number ?? "—"}
           </span>
           <div className="min-w-0 flex-1">
-            <div className="text-xs text-muted">{noun} {lecture.number ?? ""}{lecture.date ? ` · ${formatDate(lecture.date, "d MMMM yyyy")}` : ""}</div>
-            <h1 className="mt-0.5 text-xl font-semibold tracking-tight sm:text-2xl">{lecture.title}</h1>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {media.length && !topic ? (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+              <span>
+                {noun} {lecture.number ?? ""}
+              </span>
+              {lecture.date ? <span>· {formatDate(lecture.date, "d MMMM yyyy")}</span> : null}
+              {lecture.subject.examDate && examDays !== null && examDays >= 0 ? (
+                <span className={cn("font-medium", examDays <= 14 ? "text-urgent" : "text-muted")}>
+                  · экзамен {formatDate(lecture.subject.examDate, "d MMM")} ({untilText(examDays)})
+                </span>
+              ) : null}
+            </div>
+            <h1 className="heading mt-0.5 text-2xl leading-tight sm:text-[28px]">{lecture.title}</h1>
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              <div className="inline-flex flex-wrap rounded-xl bg-subtle p-0.5" role="group" aria-label="Статус изучения">
+                {LECTURE_STATUSES.map((s) => {
+                  const active = status === s.value;
+                  return (
+                    <button
+                      key={s.value}
+                      type="button"
+                      onClick={() => void changeStatus(s.value)}
+                      aria-pressed={active}
+                      className={cn(
+                        "h-7 rounded-[10px] px-2.5 text-xs font-medium transition-colors",
+                        active
+                          ? s.value === "LEARNED"
+                            ? "bg-success text-white shadow-card"
+                            : s.value === "REVIEW"
+                              ? "bg-warning text-white shadow-card"
+                              : s.value === "IN_PROGRESS"
+                                ? "bg-accent text-accent-fg shadow-card"
+                                : "bg-surface text-fg shadow-card"
+                          : "text-muted hover:text-fg",
+                      )}
+                    >
+                      {s.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {pdfs.length > 0 ? (
                 <Badge>
-                  <Headphones className="h-3 w-3" /> {media.length} запис{media.length === 1 ? "ь" : "и"}
+                  <FileText className="h-3 w-3" /> {pdfs.length} PDF
                 </Badge>
               ) : null}
-              {photos.length ? (
-                <Badge>
-                  <ImageIcon className="h-3 w-3" /> {photos.length} фото
+              {sections.length > 0 ? (
+                <Badge tone={secDone === sections.length ? "success" : "neutral"}>
+                  {secDone}/{sections.length} §
                 </Badge>
               ) : null}
-              {lecture.questions.length ? (
+              {lecture.questions.length > 0 ? (
                 <Badge tone={learned === lecture.questions.length ? "success" : "neutral"}>
                   {learned}/{lecture.questions.length} вопросов выучено
                 </Badge>
@@ -138,46 +261,59 @@ export function LectureView({ lecture, prev, next }: { lecture: LectureData; pre
         </div>
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_21rem]">
         <div className="min-w-0 space-y-5">
-          {!topic ? (
-            <>
-          {/* Запись лекции */}
-          <section className="card p-4">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <h2 className="flex items-center gap-2 text-sm font-semibold">
-                <Headphones className="h-4 w-4 text-muted" /> Запись
-              </h2>
-              {media.length ? <FileUploader parent={{ lectureId: lecture.id }} compact accept="audio/*,video/*" label="Добавить" /> : null}
-            </div>
-            {media.length ? (
-              <div className="space-y-4">
-                {media.map((m) => (
-                  <MediaPlayer key={m.id} file={m} />
-                ))}
-              </div>
-            ) : (
-              <FileUploader parent={{ lectureId: lecture.id }} accept="audio/*,video/*" label="Загрузи запись лекции" hint="mp3, m4a, wav, mp4 · до 300 МБ" />
-            )}
-          </section>
+          {/* Встроенная читалка PDF */}
+          {pdfs.length > 0 ? (
+            <PdfReader
+              lectureId={lecture.id}
+              subjectId={lecture.subject.id}
+              pdfs={pdfs}
+              aiEnabled={ai}
+              onOutlineExtracted={(nextSections) => setSections(nextSections)}
+              onGenerateFromText={(text, filename) => setGenerating({ text, hint: `Текст из ${filename}` })}
+            />
+          ) : null}
 
-          <TranscriptPanel
-            lecture={{ id: lecture.id, title: lecture.title, subject: lecture.subject.name }}
-            media={media}
-            transcript={transcript}
-            onChange={setTranscript}
-          />
+          {/* Конспект своими словами */}
+          <SummaryEditor key={summarySeed.key} lectureId={lecture.id} initial={summarySeed.text} onText={(t) => (summaryRef.current = t)} />
+
+          {/* Запись лекции (скрыта в пустой блок, если уже есть PDF и записи ещё не загружались) */}
+          {!topic && (pdfs.length === 0 || media.length > 0 || showMedia) ? (
+            <>
+              <section className="card p-4">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <h2 className="flex items-center gap-2 text-sm font-semibold">
+                    <Headphones className="h-4 w-4 text-muted" /> Запись
+                  </h2>
+                  {media.length ? <FileUploader parent={{ lectureId: lecture.id }} compact accept="audio/*,video/*" label="Добавить" /> : null}
+                </div>
+                {media.length ? (
+                  <div className="space-y-4">
+                    {media.map((m) => (
+                      <MediaPlayer key={m.id} file={m} />
+                    ))}
+                  </div>
+                ) : (
+                  <FileUploader parent={{ lectureId: lecture.id }} accept="audio/*,video/*" label="Загрузи запись лекции" hint="mp3, m4a, wav, mp4 · до 300 МБ" />
+                )}
+              </section>
+
+              <TranscriptPanel
+                lecture={{ id: lecture.id, title: lecture.title, subject: lecture.subject.name }}
+                media={media}
+                transcript={transcript}
+                onChange={setTranscript}
+              />
             </>
           ) : null}
 
-          {/* Конспект */}
-          <SummaryEditor key={summarySeed.key} lectureId={lecture.id} initial={summarySeed.text} onText={(t) => (summaryRef.current = t)} />
-
-          {/* Интерактивные схемы — запускаются прямо в лекции */}
+          {/* Интерактивные схемы */}
           <section className="card p-4">
             <div className="mb-3 flex items-center justify-between gap-2">
               <h2 className="flex items-center gap-2 text-sm font-semibold">
-                <MonitorPlay className="h-4 w-4 text-muted" /> Интерактивы {lecture.interactives.length ? <span className="font-normal text-muted">{lecture.interactives.length}</span> : null}
+                <MonitorPlay className="h-4 w-4 text-muted" /> Интерактивы{" "}
+                {lecture.interactives.length ? <span className="font-normal text-muted">{lecture.interactives.length}</span> : null}
               </h2>
               <Button size="sm" variant="secondary" onClick={() => setAddingScheme(true)}>
                 <Plus className="h-3.5 w-3.5" /> Схема
@@ -201,64 +337,98 @@ export function LectureView({ lecture, prev, next }: { lecture: LectureData; pre
                 ))}
               </div>
             ) : (
-              <p className="text-sm text-muted">Симуляции и схемы в HTML — например, из чата с Claude. Запускаются здесь же, в защищённой рамке.</p>
+              <p className="text-sm text-muted">Симуляции и схемы в HTML — запускаются здесь же, в защищённой рамке.</p>
             )}
           </section>
 
-          {!topic ? (
-            <>
           {/* Фото тетради */}
-          <section className="card p-4">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <h2 className="flex items-center gap-2 text-sm font-semibold">
-                <ImageIcon className="h-4 w-4 text-muted" /> Страницы тетради {photos.length ? <span className="font-normal text-muted">{photos.length}</span> : null}
-              </h2>
-              <div className="flex flex-wrap items-center gap-2">
-                {photos.length && ai ? (
-                  <Button size="sm" variant="secondary" disabled={Boolean(ocr)} onClick={() => void recognize(photos)} title="ИИ перепишет страницы в конспект с формулами">
-                    {ocr ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScanText className="h-3.5 w-3.5" />}
-                    {ocr ?? "В конспект"}
-                  </Button>
-                ) : null}
-                {photos.length ? <FileUploader parent={{ lectureId: lecture.id }} compact camera accept="image/*" label="Добавить" /> : null}
-              </div>
-            </div>
-            {photos.length ? (
-              <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-                {photos.map((p, i) => (
-                  <button key={p.id} onClick={() => setViewer(i)} className="group relative overflow-hidden rounded-xl border border-line">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={`/api/files/${p.id}`} alt={p.originalName} loading="lazy" className="aspect-[3/4] w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]" />
-                    <span className="absolute bottom-1 left-1 rounded bg-black/50 px-1.5 text-[11px] text-white">{i + 1}</span>
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <FileUploader parent={{ lectureId: lecture.id }} camera accept="image/*" label="Сфотографируй или загрузи страницы конспекта" hint="Можно выбрать сразу несколько фото" />
-            )}
-          </section>
-            </>
-          ) : null}
-
-          {topic || other.length ? (
+          {!topic && (pdfs.length === 0 || photos.length > 0 || showPhotos) ? (
             <section className="card p-4">
               <div className="mb-3 flex items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold">Материалы</h2>
-                {topic ? <FileUploader parent={{ lectureId: lecture.id }} compact label="Добавить" /> : null}
+                <h2 className="flex items-center gap-2 text-sm font-semibold">
+                  <ImageIcon className="h-4 w-4 text-muted" /> Страницы тетради{" "}
+                  {photos.length ? <span className="font-normal text-muted">{photos.length}</span> : null}
+                </h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  {photos.length && ai ? (
+                    <Button size="sm" variant="secondary" disabled={Boolean(ocr)} onClick={() => void recognize(photos)} title="ИИ перепишет страницы в конспект с формулами">
+                      {ocr ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScanText className="h-3.5 w-3.5" />}
+                      {ocr ?? "В конспект"}
+                    </Button>
+                  ) : null}
+                  {photos.length ? <FileUploader parent={{ lectureId: lecture.id }} compact camera accept="image/*" label="Добавить" /> : null}
+                </div>
               </div>
-              {other.length ? <FileGrid files={other} /> : <p className="text-sm text-muted">PDF, картинки, книги по теме. Ссылки на видео и курсы удобно держать прямо в конспекте.</p>}
+              {photos.length ? (
+                <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                  {photos.map((p, i) => (
+                    <button key={p.id} onClick={() => setViewer(i)} className="group relative overflow-hidden rounded-xl border border-line">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={`/api/files/${p.id}`} alt={p.originalName} loading="lazy" className="aspect-[3/4] w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]" />
+                      <span className="absolute bottom-1 left-1 rounded bg-black/50 px-1.5 text-[11px] text-white">{i + 1}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <FileUploader parent={{ lectureId: lecture.id }} camera accept="image/*" label="Сфотографируй или загрузи страницы конспекта" hint="Можно выбрать сразу несколько фото" />
+              )}
             </section>
           ) : null}
+
+          {/* Прочие файлы и быстрое добавление PDF/аудио/фото */}
+          <section className="card p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold">Материалы</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                {!topic && pdfs.length > 0 && media.length === 0 && !showMedia ? (
+                  <Button size="sm" variant="ghost" onClick={() => setShowMedia(true)}>
+                    <Headphones className="h-3.5 w-3.5" /> + Запись
+                  </Button>
+                ) : null}
+                {!topic && pdfs.length > 0 && photos.length === 0 && !showPhotos ? (
+                  <Button size="sm" variant="ghost" onClick={() => setShowPhotos(true)}>
+                    <ImageIcon className="h-3.5 w-3.5" /> + Фото
+                  </Button>
+                ) : null}
+                <FileUploader parent={{ lectureId: lecture.id, subjectId: lecture.subject.id }} compact label="Прикрепить файл" />
+              </div>
+            </div>
+            {other.length ? (
+              <FileGrid files={other} />
+            ) : pdfs.length === 0 ? (
+              <FileUploader parent={{ lectureId: lecture.id, subjectId: lecture.subject.id }} accept=".pdf,application/pdf,*" label="Прикрепи PDF-конспект или материалы по теме" />
+            ) : (
+              <p className="text-xs text-muted">Дополнительные файлы (методички, шпаргалки, архивы) появятся здесь.</p>
+            )}
+          </section>
         </div>
 
-        <aside className="space-y-4">
+        {/* Правая боковая панель (чек-лист + вопросы + навигация) */}
+        <aside className="space-y-4 lg:sticky lg:top-20 lg:self-start">
+          <SectionsChecklist
+            lectureId={lecture.id}
+            sections={sections}
+            color={lecture.subject.color}
+            hasPdf={pdfs.length > 0}
+            onUpdated={(res) => {
+              setSections(res.sections);
+              if (res.status) setStatus(res.status);
+            }}
+          />
+
           <section className="card">
             <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
               <h2 className="text-sm font-semibold">Вопросы по {topic ? "теме" : "лекции"}</h2>
               <div className="flex items-center gap-2">
                 {ai ? (
-                  <button onClick={() => setGenerating(true)} className="text-muted hover:text-accent" aria-label="Сделать вопросы ИИ" title="Сделать вопросы из конспекта и расшифровки">
-                    <Sparkles className="h-4 w-4" />
+                  <button
+                    onClick={() => void openGenerator()}
+                    disabled={busyPdfText}
+                    className="text-muted hover:text-accent disabled:opacity-50"
+                    aria-label="Сделать вопросы ИИ"
+                    title="Сделать вопросы из PDF или конспекта"
+                  >
+                    {busyPdfText ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
                   </button>
                 ) : null}
                 <button onClick={() => setAdding(true)} className="text-muted hover:text-fg" aria-label="Добавить вопрос">
@@ -280,10 +450,11 @@ export function LectureView({ lecture, prev, next }: { lecture: LectureData; pre
                 ))
               ) : (
                 <div className="space-y-2 px-2.5 py-3">
-                  <p className="text-sm text-muted">{topic ? "Вопросы для самопроверки — попадут в общее повторение." : "Запиши вопросы, которые могут спросить по этой лекции."}</p>
-                  {ai && sourceText.length > 80 ? (
-                    <Button size="sm" variant="secondary" className="w-full" onClick={() => setGenerating(true)}>
-                      <Sparkles className="h-3.5 w-3.5" /> Сделать вопросы из конспекта
+                  <p className="text-sm text-muted">Вопросы для самопроверки — они попадут в общее интервальное повторение.</p>
+                  {ai && (sourceText.length > 80 || pdfs.length > 0) ? (
+                    <Button size="sm" variant="secondary" className="w-full" loading={busyPdfText} onClick={() => void openGenerator()}>
+                      {!busyPdfText ? <Sparkles className="h-3.5 w-3.5 text-accent" /> : null}
+                      {pdfs.length > 0 && sourceText.length <= 80 ? "Сделать вопросы из PDF" : "Сделать вопросы из конспекта"}
                     </Button>
                   ) : null}
                 </div>
@@ -292,7 +463,7 @@ export function LectureView({ lecture, prev, next }: { lecture: LectureData; pre
             {lecture.questions.length ? (
               <div className="border-t border-line p-3">
                 <Button className="w-full" variant={training ? "secondary" : "primary"} onClick={() => setTraining((t) => !t)}>
-                  {training ? <X className="h-4 w-4" /> : <Play className="h-4 w-4" />} {training ? "Закрыть тренировку" : topic ? "Тренировать тему" : "Тренировать лекцию"}
+                  {training ? <X className="h-4 w-4" /> : <Play className="h-4 w-4" />} {training ? "Закрыть тренировку" : "Тренировать тему"}
                 </Button>
               </div>
             ) : null}
@@ -302,7 +473,7 @@ export function LectureView({ lecture, prev, next }: { lecture: LectureData; pre
             {prev ? (
               <Link href={`/lectures/${prev.id}`} className="card card-hover p-3 text-sm">
                 <span className="flex items-center gap-1 text-xs text-muted">
-                  <ChevronLeft className="h-3 w-3" /> {noun} {prev.number}
+                  <ChevronLeft className="h-3 w-3" /> {noun} {prev.number ?? ""}
                 </span>
                 <span className="mt-0.5 line-clamp-2">{prev.title}</span>
               </Link>
@@ -312,7 +483,7 @@ export function LectureView({ lecture, prev, next }: { lecture: LectureData; pre
             {next ? (
               <Link href={`/lectures/${next.id}`} className="card card-hover p-3 text-right text-sm">
                 <span className="flex items-center justify-end gap-1 text-xs text-muted">
-                  {noun} {next.number} <ChevronRight className="h-3 w-3" />
+                  {noun} {next.number ?? ""} <ChevronRight className="h-3 w-3" />
                 </span>
                 <span className="mt-0.5 line-clamp-2">{next.title}</span>
               </Link>
@@ -336,19 +507,20 @@ export function LectureView({ lecture, prev, next }: { lecture: LectureData; pre
         <LectureForm id={lecture.id} subjectId={lecture.subject.id} initial={{ title: lecture.title, number: lecture.number, date: lecture.date }} topic={topic} onDone={() => setEditing(false)} />
       </Modal>
       <Modal
-        open={generating}
-        onClose={() => setGenerating(false)}
-        title={topic ? "Вопросы по теме" : "Вопросы из лекции"}
-        description="ИИ составит вопросы с ответами по конспекту и расшифровке — выбери, какие добавить"
+        open={Boolean(generating)}
+        onClose={() => setGenerating(null)}
+        title="Вопросы по теме"
+        description="ИИ составит вопросы с ответами по материалу — выбери, какие добавить в тренировку"
         className="sm:max-w-2xl"
       >
         {generating ? (
           <QuestionGenerator
             subjectId={lecture.subject.id}
             lectureId={lecture.id}
-            initialText={sourceText}
+            initialText={generating.text}
+            sourceHint={generating.hint}
             onDone={() => {
-              setGenerating(false);
+              setGenerating(null);
               router.refresh();
             }}
           />
@@ -369,7 +541,7 @@ export function LectureView({ lecture, prev, next }: { lecture: LectureData; pre
             return;
           }
           toast.push(topic ? "Тема удалена" : "Лекция удалена");
-          router.push(backHref);
+          router.push(`/learn/${lecture.subject.id}`);
         }}
       />
     </div>
@@ -509,7 +681,7 @@ function PhotoViewer({ photos, index, onChange, onClose }: { photos: FileItem[];
 /** Конспект лекции в Markdown с формулами и автосохранением */
 function SummaryEditor({ lectureId, initial, onText }: { lectureId: string; initial: string; onText?: (text: string) => void }) {
   const [text, setText] = useState(initial);
-  const [edit, setEdit] = useState(!initial);
+  const [edit, setEdit] = useState(false);
   const [state, setState] = useState<"idle" | "saving" | "saved">("idle");
   const first = useRef(true);
   const toast = useToast();
@@ -531,7 +703,7 @@ function SummaryEditor({ lectureId, initial, onText }: { lectureId: string; init
   return (
     <section className="card overflow-hidden">
       <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
-        <h2 className="text-sm font-semibold">Конспект</h2>
+        <h2 className="text-sm font-semibold">Свои заметки по теме</h2>
         <div className="flex items-center gap-2">
           <span className="flex items-center gap-1 text-xs text-muted">
             {state === "saving" ? <Loader2 className="h-3 w-3 animate-spin" /> : state === "saved" ? <Check className="h-3 w-3" /> : null}
@@ -550,14 +722,18 @@ function SummaryEditor({ lectureId, initial, onText }: { lectureId: string; init
             setText(e.target.value);
             onText?.(e.target.value);
           }}
-          rows={10}
+          rows={8}
           autoFocus={!initial}
-          placeholder={"Главное с лекции своими словами.\n\n## Определения\n- Предел: $\\lim_{n\\to\\infty} a_n = a$\n\n$$\\int_a^b f(x)\\,dx = F(b) - F(a)$$"}
-          className="block min-h-56 w-full resize-y bg-transparent px-4 py-3 font-mono text-[13.5px] leading-relaxed outline-none placeholder:text-muted/60"
+          placeholder={"Главное по теме своими словами.\n\n## Определения\n- Предел: $\\lim_{n\\to\\infty} a_n = a$\n\n$$\\int_a^b f(x)\\,dx = F(b) - F(a)$$"}
+          className="block min-h-48 w-full resize-y bg-transparent px-4 py-3 font-mono text-[13.5px] leading-relaxed outline-none placeholder:text-muted/60"
         />
       ) : (
-        <div className="min-h-24 cursor-text px-4 py-3" onDoubleClick={() => setEdit(true)}>
-          {text ? <Markdown className="text-[15px]">{text}</Markdown> : <p className="text-sm text-muted">Пока пусто. Двойной клик — начать писать.</p>}
+        <div className="min-h-16 cursor-text px-4 py-3" onDoubleClick={() => setEdit(true)} onClick={() => (!text ? setEdit(true) : undefined)}>
+          {text ? (
+            <Markdown className="text-[15px]">{text}</Markdown>
+          ) : (
+            <p className="text-sm text-muted">Запиши сюда ключевые выводы, формулы или сложные места своими словами. Нажми, чтобы начать.</p>
+          )}
         </div>
       )}
     </section>

@@ -82,4 +82,41 @@ class DigestBuilderTest {
     val delayNextDay = DigestBuilder.delayUntilNextMillis(8, 0, eveningNow)
     assertEquals(23 * 3_600_000L, delayNextDay)
   }
+
+  @Test
+  fun nextTriggerAtMillisRespectsAlreadySentTodayAndCurrentTime() {
+    val zone = ZoneId.of("Europe/Moscow")
+    val beforeSlot = ZonedDateTime.of(2026, 11, 25, 7, 30, 0, 0, zone)
+    val expectedSameDay = ZonedDateTime.of(2026, 11, 25, 8, 0, 0, 0, zone).toInstant().toEpochMilli()
+    assertEquals(
+      expectedSameDay,
+      DigestBuilder.nextTriggerAtMillis(8, 0, alreadySentToday = false, now = beforeSlot),
+    )
+
+    val expectedNextDay = ZonedDateTime.of(2026, 11, 26, 8, 0, 0, 0, zone).toInstant().toEpochMilli()
+    assertEquals(
+      expectedNextDay,
+      DigestBuilder.nextTriggerAtMillis(8, 0, alreadySentToday = true, now = beforeSlot),
+    )
+
+    val afterSlot = ZonedDateTime.of(2026, 11, 25, 8, 5, 0, 0, zone)
+    assertEquals(
+      expectedNextDay,
+      DigestBuilder.nextTriggerAtMillis(8, 0, alreadySentToday = false, now = afterSlot),
+    )
+  }
+
+  @Test
+  fun shouldCatchUpMatchesOnlyWithinWindowAndWhenNotSentToday() {
+    val zone = ZoneId.of("Europe/Moscow")
+    val beforeSlot = ZonedDateTime.of(2026, 11, 25, 7, 59, 0, 0, zone)
+    assertFalse(DigestBuilder.shouldCatchUp(8, 0, lastSentDate = "", now = beforeSlot))
+
+    val insideWindow = ZonedDateTime.of(2026, 11, 25, 9, 30, 0, 0, zone)
+    assertTrue(DigestBuilder.shouldCatchUp(8, 0, lastSentDate = "", now = insideWindow))
+    assertFalse(DigestBuilder.shouldCatchUp(8, 0, lastSentDate = "2026-11-25", now = insideWindow))
+
+    val outsideWindow = ZonedDateTime.of(2026, 11, 25, 12, 1, 0, 0, zone)
+    assertFalse(DigestBuilder.shouldCatchUp(8, 0, lastSentDate = "", now = outsideWindow))
+  }
 }

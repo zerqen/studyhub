@@ -146,12 +146,21 @@ export const eventSchema = z.object({
   repeatUntil: optionalDate,
 });
 
+export const topicSectionSchema = z.object({
+  id: z.string().min(1).max(64),
+  title: z.string().trim().min(1).max(240),
+  done: z.boolean(),
+});
+
 export const lectureSchema = z.object({
   subjectId: z.string().min(1),
   title: z.string().trim().min(1, "Нужна тема лекции").max(200),
   number: z.number().int().min(0).max(999).optional().nullable(),
   date: optionalDate,
   summary: z.string().max(100_000).optional(),
+  status: z.enum(["NOT_STARTED", "IN_PROGRESS", "REVIEW", "LEARNED"]).optional(),
+  sections: z.array(topicSectionSchema).max(100).optional(),
+  sortOrder: z.number().int().min(0).max(10_000).optional(),
 });
 
 export const commentSchema = z.object({

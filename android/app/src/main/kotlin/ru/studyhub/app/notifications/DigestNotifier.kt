@@ -1,22 +1,23 @@
 package ru.studyhub.app.notifications
 
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import androidx.work.CoroutineWorker
-import androidx.work.Data
-import androidx.work.ExistingWorkPolicy
-import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
-import androidx.work.WorkerParameters
 import java.time.Duration
 import java.time.LocalDate
 import java.time.ZonedDateTime
-import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import ru.studyhub.app.MainActivity
 import ru.studyhub.app.StudyHubApplication
 import ru.studyhub.app.data.AuthSession
@@ -174,6 +175,32 @@ object DigestBuilder {
     }
     return Duration.between(now, next).toMillis().coerceAtLeast(60_000L)
   }
+
+  fun nextTriggerAtMillis(
+    hour: Int,
+    minute: Int,
+    alreadySentToday: Boolean,
+    now: ZonedDateTime = ZonedDateTime.now(),
+  ): Long {
+    var next = now.withHour(hour).withMinute(minute).withSecond(0).withNano(0)
+    if (alreadySentToday || !next.isAfter(now.plusSeconds(5))) {
+      next = next.plusDays(1)
+    }
+    return next.toInstant().toEpochMilli()
+  }
+
+  fun shouldCatchUp(
+    hour: Int,
+    minute: Int,
+    lastSentDate: String,
+    now: ZonedDateTime = ZonedDateTime.now(),
+    windowHours: Long = 4L,
+  ): Boolean {
+    val today = now.toLocalDate()
+    if (lastSentDate == today.toString()) return false
+    val scheduled = today.atTime(hour, minute).atZone(now.zone)
+    return !now.isBefore(scheduled) && now.isBefore(scheduled.plusHours(windowHours))
+  }
 }
 
 object DigestNotifier {
@@ -214,6 +241,8 @@ object DigestNotifier {
       .setContentTitle(content.title)
       .setContentText(content.body.lineSequence().firstOrNull().orEmpty())
       .setStyle(NotificationCompat.BigTextStyle().bigText(content.body))
+      .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+      .setCategory(NotificationCompat.CATEGORY_REMINDER)
       .setContentIntent(pendingIntent)
       .setAutoCancel(true)
       .build()
@@ -226,86 +255,232 @@ object DigestNotifier {
   }
 }
 
-class DigestWorker(
-  appContext: Context,
-  params: WorkerParameters,
-) : CoroutineWorker(appContext, params) {
-
-  override suspend fun doWork(): Result {
-    val slot = inputData.getString(KEY_SLOT) ?: return Result.success()
-    val app = applicationContext as? StudyHubApplication ?: return Result.success()
-    val session = app.sessionStore.current()
-    if (!session.isLoggedIn) return Result.success()
-
-    val snapshot = app.database.readSnapshot()
-    if (slot == SLOT_MORNING && session.notifMorningEnabled) {
-      DigestBuilder.buildMorning(snapshot, session.showLessons)?.let {
-        DigestNotifier.show(applicationContext, DigestNotifier.MORNING_ID, it)
+class DigestAlarmReceiver : BroadcastReceiver() {
+  override fun onReceive(context: Context, intent: Intent) {
+    if (intent.action != DigestScheduler.ACTION_DIGEST_ALARM) return
+    val slot = intent.getStringExtra(DigestScheduler.EXTRA_SLOT) ?: return
+    val pendingResult = goAsync()
+    val appContext = context.applicationContext
+    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+      try {
+        DigestScheduler.handleAlarmFired(appContext, slot)
+      } finally {
+        pendingResult.finish()
       }
-      DigestScheduler.scheduleSlot(
-        applicationContext,
-        SLOT_MORNING,
-        session.notifMorningHour,
-        session.notifMorningMinute,
-      )
-    } else if (slot == SLOT_EVENING && session.notifEveningEnabled) {
-      DigestBuilder.buildEvening(snapshot, session.showLessons)?.let {
-        DigestNotifier.show(applicationContext, DigestNotifier.EVENING_ID, it)
-      }
-      DigestScheduler.scheduleSlot(
-        applicationContext,
-        SLOT_EVENING,
-        session.notifEveningHour,
-        session.notifEveningMinute,
-      )
     }
+  }
+}
 
-    return Result.success()
+class DigestBootReceiver : BroadcastReceiver() {
+  override fun onReceive(context: Context, intent: Intent) {
+    val action = intent.action ?: return
+    if (action !in SUPPORTED_ACTIONS) return
+    val pendingResult = goAsync()
+    val app = context.applicationContext as? StudyHubApplication
+    if (app == null) {
+      pendingResult.finish()
+      return
+    }
+    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+      try {
+        val session = app.sessionStore.current()
+        DigestScheduler.deliverMissedIfAny(app, session)
+        DigestScheduler.rescheduleAll(app, app.sessionStore.current())
+      } finally {
+        pendingResult.finish()
+      }
+    }
   }
 
   companion object {
-    const val KEY_SLOT = "slot"
-    const val SLOT_MORNING = "morning"
-    const val SLOT_EVENING = "evening"
+    private val SUPPORTED_ACTIONS = setOf(
+      Intent.ACTION_BOOT_COMPLETED,
+      Intent.ACTION_MY_PACKAGE_REPLACED,
+      Intent.ACTION_TIME_CHANGED,
+      Intent.ACTION_TIMEZONE_CHANGED,
+      AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
+    )
   }
 }
 
 object DigestScheduler {
-  private const val WORK_MORNING = "studyhub_digest_morning"
-  private const val WORK_EVENING = "studyhub_digest_evening"
+  const val SLOT_MORNING = "morning"
+  const val SLOT_EVENING = "evening"
+  const val ACTION_DIGEST_ALARM = "ru.studyhub.app.ACTION_DIGEST_ALARM"
+  const val EXTRA_SLOT = "slot"
 
-  fun rescheduleAll(context: Context, session: AuthSession) {
-    DigestNotifier.ensureChannel(context)
-    val wm = WorkManager.getInstance(context)
-    if (!session.isLoggedIn) {
-      wm.cancelUniqueWork(WORK_MORNING)
-      wm.cancelUniqueWork(WORK_EVENING)
-      return
+  private const val LEGACY_WORK_MORNING = "studyhub_digest_morning"
+  private const val LEGACY_WORK_EVENING = "studyhub_digest_evening"
+  private const val REQ_MORNING = 4101
+  private const val REQ_EVENING = 4102
+
+  private fun pendingIntentFor(context: Context, slot: String): PendingIntent {
+    val requestCode = if (slot == SLOT_MORNING) REQ_MORNING else REQ_EVENING
+    val intent = Intent(context, DigestAlarmReceiver::class.java).apply {
+      action = ACTION_DIGEST_ALARM
+      putExtra(EXTRA_SLOT, slot)
     }
-    if (session.notifMorningEnabled) {
-      scheduleSlot(context, DigestWorker.SLOT_MORNING, session.notifMorningHour, session.notifMorningMinute)
-    } else {
-      wm.cancelUniqueWork(WORK_MORNING)
-    }
-    if (session.notifEveningEnabled) {
-      scheduleSlot(context, DigestWorker.SLOT_EVENING, session.notifEveningHour, session.notifEveningMinute)
-    } else {
-      wm.cancelUniqueWork(WORK_EVENING)
+    return PendingIntent.getBroadcast(
+      context,
+      requestCode,
+      intent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+  }
+
+  private fun cancelLegacyWork(context: Context) {
+    runCatching {
+      val wm = WorkManager.getInstance(context)
+      wm.cancelUniqueWork(LEGACY_WORK_MORNING)
+      wm.cancelUniqueWork(LEGACY_WORK_EVENING)
     }
   }
 
-  fun scheduleSlot(context: Context, slot: String, hour: Int, minute: Int) {
-    val workName = if (slot == DigestWorker.SLOT_MORNING) WORK_MORNING else WORK_EVENING
-    val delayMs = DigestBuilder.delayUntilNextMillis(hour, minute)
-    val data = Data.Builder().putString(DigestWorker.KEY_SLOT, slot).build()
-    val request = OneTimeWorkRequestBuilder<DigestWorker>()
-      .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
-      .setInputData(data)
-      .build()
-    WorkManager.getInstance(context).enqueueUniqueWork(
-      workName,
-      ExistingWorkPolicy.REPLACE,
-      request,
-    )
+  fun canUseExactAlarms(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
+    return alarmManager.canScheduleExactAlarms()
+  }
+
+  fun scheduleSlot(
+    context: Context,
+    slot: String,
+    hour: Int,
+    minute: Int,
+    alreadySentToday: Boolean,
+  ) {
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+    val pi = pendingIntentFor(context, slot)
+    alarmManager.cancel(pi)
+    val triggerAt = DigestBuilder.nextTriggerAtMillis(hour, minute, alreadySentToday)
+    if (canUseExactAlarms(context)) {
+      try {
+        alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        return
+      } catch (_: SecurityException) {
+        // Fallback below if exact alarm permission was revoked between checks
+      }
+    }
+    alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+  }
+
+  fun cancelSlot(context: Context, slot: String) {
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+    alarmManager.cancel(pendingIntentFor(context, slot))
+  }
+
+  fun rescheduleAll(context: Context, session: AuthSession) {
+    DigestNotifier.ensureChannel(context)
+    cancelLegacyWork(context)
+    if (!session.isLoggedIn) {
+      cancelSlot(context, SLOT_MORNING)
+      cancelSlot(context, SLOT_EVENING)
+      return
+    }
+    val todayStr = DateHelpers.today().toString()
+    if (session.notifMorningEnabled) {
+      scheduleSlot(
+        context = context,
+        slot = SLOT_MORNING,
+        hour = session.notifMorningHour,
+        minute = session.notifMorningMinute,
+        alreadySentToday = session.lastMorningDigestDate == todayStr,
+      )
+    } else {
+      cancelSlot(context, SLOT_MORNING)
+    }
+    if (session.notifEveningEnabled) {
+      scheduleSlot(
+        context = context,
+        slot = SLOT_EVENING,
+        hour = session.notifEveningHour,
+        minute = session.notifEveningMinute,
+        alreadySentToday = session.lastEveningDigestDate == todayStr,
+      )
+    } else {
+      cancelSlot(context, SLOT_EVENING)
+    }
+  }
+
+  suspend fun handleAlarmFired(context: Context, slot: String) {
+    val app = context.applicationContext as? StudyHubApplication ?: return
+    val session = app.sessionStore.current()
+    if (!session.isLoggedIn) return
+
+    val today = DateHelpers.today()
+    val todayStr = today.toString()
+
+    if (slot == SLOT_MORNING && session.notifMorningEnabled) {
+      if (session.lastMorningDigestDate != todayStr) {
+        val snapshot = app.database.readSnapshot()
+        DigestBuilder.buildMorning(snapshot, session.showLessons, today)?.let {
+          DigestNotifier.show(context, DigestNotifier.MORNING_ID, it)
+        }
+        app.sessionStore.markDigestSent(SLOT_MORNING, todayStr)
+      }
+      scheduleSlot(
+        context = context,
+        slot = SLOT_MORNING,
+        hour = session.notifMorningHour,
+        minute = session.notifMorningMinute,
+        alreadySentToday = true,
+      )
+    } else if (slot == SLOT_EVENING && session.notifEveningEnabled) {
+      if (session.lastEveningDigestDate != todayStr) {
+        val snapshot = app.database.readSnapshot()
+        DigestBuilder.buildEvening(snapshot, session.showLessons, today)?.let {
+          DigestNotifier.show(context, DigestNotifier.EVENING_ID, it)
+        }
+        app.sessionStore.markDigestSent(SLOT_EVENING, todayStr)
+      }
+      scheduleSlot(
+        context = context,
+        slot = SLOT_EVENING,
+        hour = session.notifEveningHour,
+        minute = session.notifEveningMinute,
+        alreadySentToday = true,
+      )
+    }
+  }
+
+  suspend fun deliverMissedIfAny(context: Context, session: AuthSession) {
+    val app = context.applicationContext as? StudyHubApplication ?: return
+    if (!session.isLoggedIn) return
+
+    val now = ZonedDateTime.now()
+    val today = now.toLocalDate()
+    val todayStr = today.toString()
+
+    val catchUpMorning = session.notifMorningEnabled &&
+      DigestBuilder.shouldCatchUp(
+        hour = session.notifMorningHour,
+        minute = session.notifMorningMinute,
+        lastSentDate = session.lastMorningDigestDate,
+        now = now,
+      )
+    val catchUpEvening = session.notifEveningEnabled &&
+      DigestBuilder.shouldCatchUp(
+        hour = session.notifEveningHour,
+        minute = session.notifEveningMinute,
+        lastSentDate = session.lastEveningDigestDate,
+        now = now,
+      )
+
+    if (!catchUpMorning && !catchUpEvening) return
+    val snapshot = app.database.readSnapshot()
+
+    if (catchUpMorning) {
+      DigestBuilder.buildMorning(snapshot, session.showLessons, today)?.let {
+        DigestNotifier.show(context, DigestNotifier.MORNING_ID, it)
+      }
+      app.sessionStore.markDigestSent(SLOT_MORNING, todayStr)
+    }
+
+    if (catchUpEvening) {
+      DigestBuilder.buildEvening(snapshot, session.showLessons, today)?.let {
+        DigestNotifier.show(context, DigestNotifier.EVENING_ID, it)
+      }
+      app.sessionStore.markDigestSent(SLOT_EVENING, todayStr)
+    }
   }
 }

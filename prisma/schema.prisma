@@ -459,6 +459,12 @@ model Lecture {
   summary   String    @default("")
   // Расшифровка записи (Whisper): строки «[мм:сс] текст», блоки по файлам
   transcript String   @default("")
+  // Статус изучения темы: NOT_STARTED | IN_PROGRESS | REVIEW | LEARNED
+  status    String    @default("NOT_STARTED")
+  // Разделы-чеклист из PDF или добавленные вручную: [{ id, title, done }]
+  sections  Json      @default("[]")
+  sortOrder Int       @default(0)
+  studiedAt DateTime?
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
 
@@ -467,7 +473,9 @@ model Lecture {
   interactives Interactive[]
 
   @@index([userId])
+  @@index([userId, status])
   @@index([subjectId, date])
+  @@index([subjectId, sortOrder])
 }
 
 // Интерактивная схема/симуляция: HTML-страница, которая запускается на сайте в изолированной рамке

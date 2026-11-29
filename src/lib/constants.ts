@@ -38,6 +38,22 @@ export const QUESTION_STATUSES = [
   { value: "REVIEW", label: "Требует повторения" },
 ] as const;
 
+export const LECTURE_STATUSES = [
+  { value: "NOT_STARTED", label: "Не начато" },
+  { value: "IN_PROGRESS", label: "Изучаю" },
+  { value: "REVIEW", label: "Повторить" },
+  { value: "LEARNED", label: "Изучено" },
+] as const;
+
+export type LectureStatus = (typeof LECTURE_STATUSES)[number]["value"];
+
+export const NEXT_LECTURE_STATUS: Record<LectureStatus, LectureStatus> = {
+  NOT_STARTED: "IN_PROGRESS",
+  IN_PROGRESS: "LEARNED",
+  LEARNED: "REVIEW",
+  REVIEW: "NOT_STARTED",
+};
+
 export const DIFFICULTIES = [
   { value: "EASY", label: "Легко" },
   { value: "MEDIUM", label: "Средне" },
@@ -137,6 +153,13 @@ export function labelOf<T extends { value: string; label: string }>(list: readon
 }
 
 export function questionStatusTone(status?: string | null): Tone {
+  if (status === "LEARNED") return "success";
+  if (status === "REVIEW") return "warning";
+  if (status === "IN_PROGRESS") return "accent";
+  return "neutral";
+}
+
+export function lectureStatusTone(status?: string | null): Tone {
   if (status === "LEARNED") return "success";
   if (status === "REVIEW") return "warning";
   if (status === "IN_PROGRESS") return "accent";

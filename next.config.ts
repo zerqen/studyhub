@@ -13,17 +13,28 @@ const securityHeaders = [
   { key: "Permissions-Policy", value: "camera=(self), microphone=(self), geolocation=(), payment=(), usb=()" },
 ];
 
+/** Заголовки для /api/files/: встраивание PDF разрешено только в iframe на своём сайте */
+const fileSecurityHeaders = [
+  { key: "Content-Security-Policy", value: "frame-ancestors 'self'; object-src 'self'; base-uri 'self'; form-action 'self'" },
+  { key: "X-Frame-Options", value: "SAMEORIGIN" },
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
+  { key: "Permissions-Policy", value: "camera=(self), microphone=(self), geolocation=(), payment=(), usb=()" },
+];
+
 const nextConfig: NextConfig = {
   async headers() {
-    // Интерактивные схемы (/api/interactive/…) отдают свои заголовки: их можно встраивать в страницы сайта
+    // Интерактивные схемы (/api/interactive/…) отдают свои заголовки; /api/files/… разрешают iframe на том же origin (читалка PDF)
     return [
       { source: "/", headers: securityHeaders },
-      { source: "/:path((?!api/interactive/).*)", headers: securityHeaders },
+      { source: "/:path((?!api/interactive/|api/files/).*)", headers: securityHeaders },
+      { source: "/api/files/:path*", headers: fileSecurityHeaders },
       // Файлы компилятора лежат в папке с номером версии и не меняются
       { source: "/wasm/compiler/:path*", headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }] },
     ];
   },
-  serverExternalPackages: ["bcryptjs", "@prisma/client"],
+  serverExternalPackages: ["bcryptjs", "@prisma/client", "unpdf"],
   experimental: {
     serverActions: {
       bodySizeLimit: "16mb",

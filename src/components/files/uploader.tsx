@@ -34,7 +34,7 @@ function canUploadDirect() {
 }
 
 /** Обычные файлы — через сервер; большие (записи лекций) — напрямую в Vercel Blob */
-export async function uploadFile(original: File, parent: UploadParent | undefined, onProgress?: (pct: number) => void) {
+export async function uploadFile(original: File, parent: UploadParent | undefined, onProgress?: (pct: number) => void): Promise<{ id: string }> {
   const file = await compressImage(original);
   const mimeType = guessMime(file.name, file.type);
   const direct = !parent?.avatar && file.size > DIRECT_UPLOAD_THRESHOLD ? await canUploadDirect() : null;
@@ -58,7 +58,7 @@ export async function uploadFile(original: File, parent: UploadParent | undefine
       });
       const json = await res.json();
       if (!json.ok) throw new Error(json.error ?? "Ошибка загрузки");
-      return;
+      return { id: String(json.id ?? "") };
     }
   }
   // Без Vercel Blob (локальная разработка) всё идёт через сервер: записи — до 90 МБ, остальное — до 15 МБ
@@ -80,6 +80,7 @@ export async function uploadFile(original: File, parent: UploadParent | undefine
     error: res.status === 413 ? "Файл слишком большой для загрузки через сервер — подключи Vercel Blob (Storage → Blob) в проекте Vercel" : "Ошибка загрузки",
   }));
   if (!json.ok) throw new Error(json.error ?? "Ошибка загрузки");
+  return { id: String(json.id ?? "") };
 }
 
 export function FileUploader({

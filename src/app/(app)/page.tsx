@@ -111,11 +111,17 @@ export default async function DashboardPage() {
               ) : (
                 <ul>
                   {exams.slice(0, 6).map((e) => {
-                    const share = e.questionsTotal ? Math.round((e.questionsLearned / e.questionsTotal) * 100) : 0;
+                    const hasQ = e.questionsTotal > 0;
+                    const hasL = e.lecturesTotal > 0;
+                    const share = hasQ
+                      ? Math.round((e.questionsLearned / e.questionsTotal) * 100)
+                      : hasL
+                        ? Math.round((e.lecturesLearned / e.lecturesTotal) * 100)
+                        : 0;
                     return (
                       <li key={e.id} className="flex flex-col gap-2 border-t border-[#ECE8DF] py-3 dark:border-line">
                         <div className="flex justify-between gap-3">
-                          <Link href={`/subjects/${e.id}`} className="min-w-0 truncate text-sm font-medium hover:text-accent">
+                          <Link href={hasQ ? `/subjects/${e.id}` : `/learn/${e.id}`} className="min-w-0 truncate text-sm font-medium hover:text-accent">
                             {e.name}
                           </Link>
                           <span className="heading shrink-0 text-sm">{formatDate(e.examDate, "d MMM").replace(".", "")}</span>
@@ -131,14 +137,24 @@ export default async function DashboardPage() {
                           >
                             <div className="h-full rounded-full bg-accent" style={{ width: `${share}%` }} />
                           </div>
-                          <span className="shrink-0 text-xs tabular-nums text-muted">{e.questionsTotal ? `${e.questionsLearned} / ${e.questionsTotal}` : "нет вопросов"}</span>
-                          {e.questionsTotal ? (
+                          <span className="shrink-0 text-xs tabular-nums text-muted">
+                            {hasQ ? `${e.questionsLearned} / ${e.questionsTotal}` : hasL ? `${e.lecturesLearned} / ${e.lecturesTotal} тем` : "нет тем"}
+                          </span>
+                          {hasQ ? (
                             <Link
                               href={`/subjects/${e.id}/ten`}
                               className="inline-flex h-[30px] shrink-0 items-center rounded-lg border border-line bg-surface px-2.5 text-xs font-semibold text-accent transition-colors hover:bg-subtle"
                               title="10 минут: самые слабые вопросы к этому экзамену"
                             >
                               10 мин
+                            </Link>
+                          ) : hasL ? (
+                            <Link
+                              href={`/learn/${e.id}`}
+                              className="inline-flex h-[30px] shrink-0 items-center rounded-lg border border-line bg-surface px-2.5 text-xs font-semibold text-accent transition-colors hover:bg-subtle"
+                              title="Открыть темы конспектов"
+                            >
+                              Ботать
                             </Link>
                           ) : null}
                         </div>
@@ -148,6 +164,38 @@ export default async function DashboardPage() {
                 </ul>
               )}
             </section>
+
+            {data.nextStudy ? (
+              <section aria-labelledby="study-next-title" className="card relative overflow-hidden rounded-[14px] px-4 py-4 sm:px-5">
+                <span className="absolute inset-x-0 top-0 h-0.5" style={{ background: data.nextStudy.courseColor }} />
+                <div className="flex items-baseline justify-between gap-2">
+                  <h2 id="study-next-title" className="heading text-xl">
+                    Изучаю сейчас
+                  </h2>
+                  <Link href="/learn" className="text-[13px] text-accent hover:underline">
+                    Весь план →
+                  </Link>
+                </div>
+                <p className="mt-1 text-xs text-muted">
+                  {data.nextStudy.courseEmoji} {data.nextStudy.courseName} · {data.nextStudy.reason}
+                </p>
+                <p className="mt-1.5 line-clamp-2 text-sm font-medium">
+                  {data.nextStudy.topicNumber !== null ? `${data.nextStudy.topicNumber}. ` : ""}
+                  {data.nextStudy.topicTitle}
+                </p>
+                <div className="mt-3 flex items-center justify-between gap-2">
+                  <span className="text-xs text-muted">
+                    {data.nextStudy.sectionsTotal > 0 ? `Разделов: ${data.nextStudy.sectionsDone}/${data.nextStudy.sectionsTotal}` : "Конспект PDF"}
+                  </span>
+                  <Link
+                    href={`/lectures/${data.nextStudy.topicId}`}
+                    className="inline-flex h-[32px] items-center rounded-lg bg-accent px-3 text-xs font-semibold text-accent-fg transition-colors hover:bg-accent/90"
+                  >
+                    Ботать →
+                  </Link>
+                </div>
+              </section>
+            ) : null}
 
             {data.todayEvents.length ? (
               <TodayLessons

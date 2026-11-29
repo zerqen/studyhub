@@ -46,3 +46,6 @@
 -keep public class * extends androidx.lifecycle.AndroidViewModel {
     public <init>(android.app.Application);
 }
+-keep public class * extends android.content.BroadcastReceiver {
+    public <init>();
+}

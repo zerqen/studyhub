@@ -3,6 +3,7 @@ import { format } from "date-fns";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/session";
 import { subjectProgress, learnedShare, taskShare } from "@/lib/progress";
+import { parseSectionsJson } from "@/lib/pdf-outline";
 import { SubjectWorkspace, type SubjectData } from "@/components/subjects/subject-workspace";
 
 export default async function SubjectPage({
@@ -61,14 +62,16 @@ export default async function SubjectPage({
         select: { id: true, title: true, description: true, updatedAt: true, lecture: { select: { title: true, number: true } } },
       },
       lectures: {
-        orderBy: [{ number: "asc" }, { date: "asc" }],
+        orderBy: [{ sortOrder: "asc" }, { number: "asc" }, { date: "asc" }],
         select: {
           id: true,
           number: true,
           title: true,
           date: true,
+          status: true,
+          sections: true,
           _count: { select: { questions: true } },
-          attachments: { select: { mimeType: true } },
+          attachments: { select: { mimeType: true, originalName: true } },
         },
       },
     },
@@ -85,15 +88,22 @@ export default async function SubjectPage({
     tracks: subject.tracks.map((t) => ({ id: t.id, name: t.name, emoji: t.emoji, color: t.color, topics: t._count.lectures })),
     interactives: subject.interactives.map((i) => ({ ...i, updatedAt: i.updatedAt.toISOString() })),
     questions: subject.questions.map((q) => ({ ...q, srsDue: q.srsDue ? q.srsDue.toISOString() : null })),
-    lectures: subject.lectures.map((l) => ({
-      id: l.id,
-      number: l.number,
-      title: l.title,
-      date: l.date ? l.date.toISOString() : null,
-      questions: l._count.questions,
-      photos: l.attachments.filter((a) => a.mimeType.startsWith("image/")).length,
-      media: l.attachments.filter((a) => a.mimeType.startsWith("audio/") || a.mimeType.startsWith("video/")).length,
-    })),
+    lectures: subject.lectures.map((l) => {
+      const secs = parseSectionsJson(l.sections);
+      return {
+        id: l.id,
+        number: l.number,
+        title: l.title,
+        date: l.date ? l.date.toISOString() : null,
+        status: l.status,
+        sectionsDone: secs.filter((s) => s.done).length,
+        sectionsTotal: secs.length,
+        questions: l._count.questions,
+        pdfs: l.attachments.filter((a) => a.mimeType.includes("pdf") || a.originalName.toLowerCase().endsWith(".pdf")).length,
+        photos: l.attachments.filter((a) => a.mimeType.startsWith("image/")).length,
+        media: l.attachments.filter((a) => a.mimeType.startsWith("audio/") || a.mimeType.startsWith("video/")).length,
+      };
+    }),
   };
 
   return (

@@ -37,6 +37,8 @@ class StudyHubApplication : Application() {
     )
     SyncWorker.schedulePeriodic(this)
     appScope.launch {
+      val initialSession = sessionStore.current()
+      DigestScheduler.deliverMissedIfAny(this@StudyHubApplication, initialSession)
       DigestScheduler.rescheduleAll(this@StudyHubApplication, sessionStore.current())
     }
   }
