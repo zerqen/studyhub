@@ -15,7 +15,7 @@ export type AiResult<T> = ActionResult<{ wait?: number; value?: T }>;
 
 async function ai<T>(fn: (userId: string) => Promise<T>): Promise<AiResult<T>> {
   return withUser(async (userId) => {
-    if (!aiEnabled()) throw new Error("ИИ не настроен: добавь GROQ_API_KEY в переменные окружения Vercel");
+    if (!aiEnabled()) throw new Error("ИИ не настроен: добавь OPENROUTER_API_KEY или GROQ_API_KEY в переменные окружения");
     await aiQuota(userId);
     try {
       return { value: await fn(userId) };

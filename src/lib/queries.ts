@@ -25,6 +25,8 @@ export async function getDashboard(userId: string) {
         color: true,
         examDate: true,
         type: true,
+        sessionResult: true,
+        sessionGrade: true,
         questions: { select: { status: true } },
         tasks: { select: { status: true } },
         lectures: {
@@ -166,6 +168,8 @@ export async function getDashboard(userId: string) {
         lecturesLearned: tp?.learned ?? 0,
         progress: subjectProgress({ questions: s.questions, tasks: s.tasks }),
         type: s.type,
+        sessionResult: s.sessionResult,
+        sessionGrade: s.sessionGrade,
         next: (() => {
           const t = nextDue.get(s.id);
           return t ? { kind: t.kind, title: t.title, dueDate: t.dueDate } : null;

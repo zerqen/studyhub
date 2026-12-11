@@ -3,8 +3,8 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Archive, ArchiveRestore, ArrowUpRight, GraduationCap, GripVertical, Headphones, ListChecks, Image as ImageIcon, MonitorPlay, MoreHorizontal, Pencil, Plus, Printer, Search, Sigma, Trash2 } from "lucide-react";
-import { archiveSubject, deleteSubject } from "@/actions/subjects";
+import { Archive, ArchiveRestore, ArrowUpRight, Award, CheckCircle2, GraduationCap, GripVertical, Headphones, ListChecks, Image as ImageIcon, MonitorPlay, MoreHorizontal, Pencil, Plus, Printer, Search, Sigma, Trash2 } from "lucide-react";
+import { archiveSubject, deleteSubject, saveSubjectBrs } from "@/actions/subjects";
 import { deleteQuestions, reorderQuestions, updateQuestion } from "@/actions/questions";
 import { LECTURE_STATUSES, SUBJECT_TYPES, labelOf, lectureStatusTone } from "@/lib/constants";
 import { topicPaceText } from "@/lib/study-plan";
@@ -35,6 +35,10 @@ import { toggleTaskDone } from "@/actions/tasks";
 import { subjectShort } from "@/lib/home";
 import { matchQuestion, NEXT_STATUS, nextReviewLabel, paceText, plural, questionCat, questionSplit, untilText, type QCat } from "@/lib/subject-view";
 import { taskKind } from "@/lib/task-kinds";
+import { brsSummary, defaultBrs, formatPoints, isPhysicsSubject, type BrsData } from "@/lib/brs";
+import { sessionBadgeText } from "@/lib/session-status";
+import { BrsPanel } from "./brs-panel";
+import { SessionCloseModal } from "./session-close-modal";
 
 export type SubjectData = {
   id: string;
@@ -46,6 +50,10 @@ export type SubjectData = {
   type: string;
   examDate: string;
   archived: boolean;
+  sessionResult: string | null;
+  sessionGrade: number | null;
+  sessionNote: string | null;
+  brs: BrsData | null;
   questions: StudyQuestion[];
   tasks: { id: string; title: string; status: string; priority: string; dueDate: string | null; kind: string; description: string | null }[];
   notes: { id: string; title: string; content: string; color: string; updatedAt: string }[];
@@ -72,6 +80,7 @@ const tabs = [
   ["questions", "Вопросы"],
   ["materials", "Материалы"],
   ["tasks", "Задачи"],
+  ["brs", "БРС"],
   ["info", "О предмете"],
 ] as const;
 /** «Тренировка» открывается кнопкой в шапке и во вкладках не показывается */
@@ -127,7 +136,7 @@ export function SubjectWorkspace({
   const start = parseTab(initialTab);
   const [tab, setTabState] = useState<Tab>(start.tab);
   const [kind, setKind] = useState<Kind>(start.kind);
-  const [open, setOpen] = useState<null | "edit" | "question" | "import" | "task" | "note" | "lecture" | "interactive">(null);
+  const [open, setOpen] = useState<null | "edit" | "session" | "question" | "import" | "task" | "note" | "lecture" | "interactive">(null);
   const [addMenu, setAddMenu] = useState(false);
   const [attach, setAttach] = useState(false);
   const [moreDone, setMoreDone] = useState(false);
@@ -279,10 +288,15 @@ export function SubjectWorkspace({
     lectures: subject.lectures.length,
     notes: subject.notes.length,
   };
-  const counts: Record<(typeof tabs)[number][0], number | null> = {
+  const showBrsTab = Boolean(subject.brs?.enabled || isPhysicsSubject(subject.name));
+  const brsInfo = subject.brs?.enabled ? brsSummary(subject.brs) : null;
+  const closedBadge = sessionBadgeText(subject.sessionResult, subject.sessionGrade);
+  const visibleTabs = tabs.filter(([id]) => id !== "brs" || showBrsTab);
+  const counts: Record<(typeof tabs)[number][0], string | number | null> = {
     questions: subject.questions.length,
     materials: kindCounts.all,
     tasks: subject.tasks.length,
+    brs: brsInfo ? formatPoints(brsInfo.total) : null,
     info: null,
   };
   const show = (k: Exclude<Kind, "all">) => kind === "all" || kind === k;
@@ -311,6 +325,27 @@ export function SubjectWorkspace({
             <h1 className="heading text-[26px] leading-tight sm:text-[32px]">{subject.name}</h1>
             <p className="text-sm text-muted">
               <span className="mr-2 rounded-md bg-accent-soft px-2 py-0.5 text-xs text-accent">{labelOf(SUBJECT_TYPES, subject.type)}</span>
+              {closedBadge ? (
+                <button
+                  type="button"
+                  onClick={() => setOpen("session")}
+                  className="mr-2 inline-flex items-center gap-1 rounded-md bg-success/15 px-2 py-0.5 text-xs font-semibold text-success transition-colors hover:bg-success/20"
+                  title={subject.sessionNote || "Изменить статус закрытия к сессии"}
+                >
+                  <CheckCircle2 className="h-3 w-3" />
+                  {closedBadge}
+                </button>
+              ) : null}
+              {brsInfo ? (
+                <button
+                  type="button"
+                  onClick={() => setTab("brs")}
+                  className="mr-2 inline-flex items-center gap-1 rounded-md bg-subtle px-2 py-0.5 text-xs font-medium text-fg/80 transition-colors hover:bg-accent-soft hover:text-accent"
+                >
+                  <Award className="h-3 w-3" />
+                  БРС {formatPoints(brsInfo.total)}/{formatPoints(brsInfo.maxTotal)}
+                </button>
+              ) : null}
               {subject.archived ? <span className="mr-2 rounded-md bg-warning/10 px-2 py-0.5 text-xs text-warning">В архиве</span> : null}
               {[subject.examDate ? `${formatDate(subject.examDate, "d MMMM")} · ${untilText(d)}` : null, subject.teacher].filter(Boolean).join(" · ")}
             </p>
@@ -372,6 +407,9 @@ export function SubjectWorkspace({
                 <>
                   <button className="fixed inset-0 z-30 cursor-default" onClick={() => setMenu(false)} aria-hidden tabIndex={-1} />
                   <div className="absolute right-0 z-40 mt-1 w-56 animate-pop-in overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-pop">
+                    <MenuItem icon={CheckCircle2} onClick={() => { setMenu(false); setOpen("session"); }}>
+                      {closedBadge ? "Статус к сессии" : "Закрыть к сессии"}
+                    </MenuItem>
                     <MenuItem icon={GraduationCap} onClick={() => { setMenu(false); router.push(`/subjects/${subject.id}/exam`); }}>
                       Пробный экзамен
                     </MenuItem>
@@ -486,7 +524,7 @@ export function SubjectWorkspace({
 
       {/* Вкладки */}
       <div role="tablist" aria-label="Разделы предмета" className="scrollbar-none -mx-4 mb-5 flex gap-0.5 overflow-x-auto border-b border-line px-4 sm:mx-0 sm:px-0">
-        {tabs.map(([id, label]) => (
+        {visibleTabs.map(([id, label]) => (
           <button
             key={id}
             type="button"
@@ -499,7 +537,7 @@ export function SubjectWorkspace({
             )}
           >
             {label}
-            {counts[id] ? <span className="font-normal text-muted">{counts[id]}</span> : null}
+            {counts[id] !== null && counts[id] !== 0 ? <span className="font-normal text-muted">{counts[id]}</span> : null}
           </button>
         ))}
         {tab === "study" ? (
@@ -1019,8 +1057,10 @@ export function SubjectWorkspace({
         </section>
       )}
 
+      {tab === "brs" && <BrsPanel subjectId={subject.id} color={subject.color} initial={subject.brs} />}
+
       {tab === "info" && (
-        <section className="grid gap-4 md:grid-cols-[minmax(0,1fr)_16rem]">
+        <section className="grid gap-4 md:grid-cols-[minmax(0,1fr)_18rem]">
           <div className="card p-5">
             <div className="label-xs mb-2">Описание</div>
             {subject.description ? <Markdown className="text-sm">{subject.description}</Markdown> : <p className="text-sm text-muted">Описания пока нет.</p>}
@@ -1044,9 +1084,54 @@ export function SubjectWorkspace({
                 </span>
               </div>
             </div>
+            <div className="border-t border-line pt-3">
+              <div className="mb-2 flex items-center justify-between text-sm">
+                <span className="text-muted">Сессия</span>
+                {closedBadge ? (
+                  <span className="inline-flex items-center gap-1 font-semibold text-success">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {closedBadge}
+                  </span>
+                ) : (
+                  <span className="text-muted">Не закрыт</span>
+                )}
+              </div>
+              {subject.sessionNote ? <p className="mb-2 text-xs text-muted">{subject.sessionNote}</p> : null}
+              <Button variant="secondary" size="sm" className="w-full" onClick={() => setOpen("session")}>
+                <CheckCircle2 className="h-3.5 w-3.5" /> {closedBadge ? "Изменить статус" : "Закрыть к сессии"}
+              </Button>
+            </div>
+            {!showBrsTab ? (
+              <div className="border-t border-line pt-3">
+                <div className="mb-2 text-xs text-muted">Балльно-рейтинговая система (БРС)</div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="w-full"
+                  onClick={async () => {
+                    const r = await saveSubjectBrs(subject.id, subject.brs ? { ...subject.brs, enabled: true } : defaultBrs());
+                    if (!r.ok) return toast.push(r.error, "err");
+                    toast.push("БРС включён");
+                    setTab("brs");
+                    router.refresh();
+                  }}
+                >
+                  <Award className="h-3.5 w-3.5" /> Включить БРС
+                </Button>
+              </div>
+            ) : null}
           </div>
         </section>
       )}
+
+      <SessionCloseModal
+        open={open === "session"}
+        onClose={() => setOpen(null)}
+        subjectId={subject.id}
+        subjectName={subject.name}
+        subjectType={subject.type}
+        initial={{ sessionResult: subject.sessionResult, sessionGrade: subject.sessionGrade, sessionNote: subject.sessionNote }}
+      />
 
       <Modal open={open === "edit"} onClose={() => setOpen(null)} title="Редактировать предмет">
         <SubjectForm

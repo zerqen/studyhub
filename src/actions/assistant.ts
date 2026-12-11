@@ -8,16 +8,26 @@ import { aiQuota } from "@/lib/ai-quota";
 import { timeContext, shortDay } from "@/lib/assistant-utils";
 import { buildProposal, READ_TOOLS, runReadTool, ToolError, TOOLS, type Proposal } from "@/lib/assistant-tools";
 import { parseModelJson } from "@/lib/ai-parse";
+import { brsSummary, defaultBrs, formatPoints, parseBrs, roundPoints } from "@/lib/brs";
+import { sessionBadgeText } from "@/lib/session-status";
 
 export type ChatTurn = { role: "user" | "assistant"; content: string };
 export type AssistantReply = { wait?: number; reply?: string; proposals?: Proposal[] };
 
 const MAX_STEPS = 6;
 
-function systemPrompt(name: string, subjects: { name: string; examDate: Date | null; type: string; teacher: string | null }[]) {
+function systemPrompt(
+  name: string,
+  subjects: { name: string; examDate: Date | null; type: string; teacher: string | null; sessionResult: string | null; sessionGrade: number | null; brs: unknown }[],
+) {
   const t = timeContext();
   const list = subjects
-    .map((s) => `- ${s.name}${s.examDate ? ` (${s.type === "EXAM" ? "экзамен" : "зачёт"} ${shortDay(s.examDate)})` : ""}${s.teacher ? `, преп. ${s.teacher}` : ""}`)
+    .map((s) => {
+      const closed = sessionBadgeText(s.sessionResult, s.sessionGrade);
+      const brsParsed = parseBrs(s.brs);
+      const brs = brsParsed?.enabled ? brsSummary(brsParsed) : null;
+      return `- ${s.name}${closed ? ` [ЗАКРЫТ: ${closed}]` : s.examDate ? ` (${s.type === "EXAM" ? "экзамен" : "зачёт"} ${shortDay(s.examDate)})` : ""}${brs ? `, БРС ${formatPoints(brs.total)}/${formatPoints(brs.maxTotal)}` : ""}${s.teacher ? `, преп. ${s.teacher}` : ""}`;
+    })
     .join("\n");
   return `Ты — ассистент в StudyHub, личном приложении для учёбы. Пользователь — ${name}, студент первого курса МАИ. Отвечай по-русски, коротко и по делу, без воды. Можно Markdown и формулы LaTeX ($…$).
 
@@ -28,8 +38,12 @@ function systemPrompt(name: string, subjects: { name: string; examDate: Date | n
 ${list || "- (пока нет предметов)"}
 
 Как работать:
-- Вопросы о дедлайнах, домашке, расписании, экзаменах, прогрессе — сначала вызови инструмент (get_deadlines, get_schedule, get_subject, search). Не выдумывай данные.
-- Чтобы добавить или изменить что-то — вызови create_tasks / create_events / add_questions / update_tasks / update_subject. Они НЕ меняют данные сразу: пользователь увидит карточку и сам подтвердит. Поэтому не спрашивай «добавить?» — просто вызывай, если данных хватает. Если не хватает существенного (непонятно, какой предмет или дата), задай один короткий вопрос.
+- Вопросы о дедлайнах, домашке, расписании, экзаменах, сессии, БРС, плане повторения — сначала вызови подходящий инструмент (get_deadlines, get_schedule, get_subject, get_session_overview, get_study_plan, search). Не выдумывай данные.
+- Чтобы добавить или изменить что-то — вызови create_tasks / create_events / add_questions / update_tasks / add_subtasks / delete_tasks / update_subject / close_subject / update_brs / create_note. Они НЕ меняют данные сразу: пользователь увидит карточку и сам подтвердит. Поэтому не спрашивай «добавить?» — просто вызывай, если данных хватает. Если не хватает существенного (непонятно, какой предмет или дата), задай один короткий вопрос.
+- Закрытие предмета к сессии («получил автомат на 5 по физике», «закрыл зачёт по истории», «сдал матан на 4») — вызывай close_subject. Чтобы снять отметку — close_subject с reopen=true.
+- БРС («добавь 8 баллов по физике за лабу 3», «поставь границы БРС по физике: 3 от 60, 4 от 75, 5 от 85») — вызывай update_brs.
+- Заметки и шпаргалки («сохрани в заметки формулы…») — вызывай create_note.
+- Разбить существующую задачу на этапы — сначала найди её task_id через get_deadlines или search, затем вызови add_subtasks. Удалить задачу — delete_tasks.
 - Даты — YYYY-MM-DD, время — HH:MM по Москве. Слова «завтра», «в среду», «через неделю» переводи по списку ближайших дней выше.
 - Тип задачи (type): HOMEWORK — домашка, LAB — лабораторная, TEST — контрольная, DRAWING — чертёж, TASK — прочее. Для LAB/TEST/DRAWING этапы подставятся по шаблону — stages не передавай, если пользователь не перечислил свои. Даты этапов не придумывай — пользователь ставит их сам.
 - Домашка с пары («задали…», «к следующей паре…»): create_tasks с type=HOMEWORK и due_next_lesson=true — срок сам встанет на следующую пару предмета. Если пользователь назвал дату — due_date.
@@ -42,7 +56,7 @@ ${list || "- (пока нет предметов)"}
 /** Один ход диалога: модель читает данные инструментами и/или готовит предложения изменений */
 export async function assistantTurn(history: ChatTurn[], message: string): Promise<ActionResult<AssistantReply>> {
   return withUser(async (userId) => {
-    if (!aiEnabled()) throw new Error("ИИ не настроен: добавь GROQ_API_KEY в переменные окружения Vercel");
+    if (!aiEnabled()) throw new Error("ИИ не настроен: добавь OPENROUTER_API_KEY или GROQ_API_KEY в переменные окружения");
     const text = String(message ?? "").trim();
     if (!text) throw new Error("Пустое сообщение");
     if (text.length > 16_000) throw new Error("Слишком длинное сообщение — раздели его на части");
@@ -52,7 +66,7 @@ export async function assistantTurn(history: ChatTurn[], message: string): Promi
       prisma.user.findUnique({ where: { id: userId }, select: { name: true } }),
       prisma.subject.findMany({
         where: { userId, archived: false },
-        select: { id: true, name: true, examDate: true, teacher: true, type: true },
+        select: { id: true, name: true, examDate: true, teacher: true, type: true, sessionResult: true, sessionGrade: true, sessionNote: true, brs: true },
         orderBy: { name: "asc" },
       }),
     ]);
@@ -161,6 +175,48 @@ const taskUpdates = z
   .min(1)
   .max(30);
 const subjectUpdate = z.object({ id: z.string(), examDate: iso.optional(), teacher: z.string().max(120).optional() });
+const sessionCloseDraft = z.object({
+  subjectId: z.string(),
+  sessionResult: z.enum(["AUTO", "CREDIT", "PASSED"]).nullable(),
+  sessionGrade: z.number().int().min(2).max(5).nullable(),
+  sessionNote: z.string().max(240).nullable(),
+});
+const brsUpdateDraft = z.object({
+  subjectId: z.string(),
+  addEntries: z
+    .array(
+      z.object({
+        title: z.string().trim().min(1).max(120),
+        points: z.number().min(-1000).max(10000),
+        maxPoints: z.number().min(0).max(10000).nullable().optional(),
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+        note: z.string().max(300).nullable().optional(),
+      }),
+    )
+    .max(30),
+  maxTotal: z.number().min(1).max(10000).optional(),
+  thresholds: z
+    .object({
+      credit: z.number().min(0).max(10000).nullable().optional(),
+      grade3: z.number().min(0).max(10000).nullable().optional(),
+      grade4: z.number().min(0).max(10000).nullable().optional(),
+      grade5: z.number().min(0).max(10000).nullable().optional(),
+    })
+    .optional(),
+});
+const noteDraft = z.object({
+  title: z.string().trim().min(1).max(160),
+  content: z.string().trim().min(1).max(16000),
+  subjectId: z.string().nullable(),
+  pinned: z.boolean(),
+});
+const subtasksDraft = z.object({
+  taskId: z.string(),
+  stages: z.array(z.string().trim().min(1).max(200)).min(1).max(15),
+});
+const deleteTasksDraft = z.object({
+  ids: z.array(z.string()).min(1).max(20),
+});
 
 async function ownedSubjects(userId: string, ids: (string | null)[]) {
   const unique = [...new Set(ids.filter((x): x is string => Boolean(x)))];
@@ -286,6 +342,90 @@ export async function applyProposal(p: { kind: string; data: unknown }, include?
       });
       refreshAll();
       return { message: "Предмет обновлён" };
+    }
+
+    if (p.kind === "session") {
+      const d = sessionCloseDraft.parse(p.data);
+      await ownedSubjects(userId, [d.subjectId]);
+      const grade = d.sessionResult && d.sessionResult !== "CREDIT" ? d.sessionGrade : null;
+      await prisma.subject.update({
+        where: { id: d.subjectId },
+        data: {
+          sessionResult: d.sessionResult,
+          sessionGrade: grade,
+          sessionNote: d.sessionResult ? d.sessionNote : null,
+          closedAt: d.sessionResult ? new Date() : null,
+        },
+      });
+      if (d.sessionResult) {
+        await prisma.progressLog.create({
+          data: { userId, subjectId: d.subjectId, type: "SUBJECT_CLOSED", value: grade ? `${d.sessionResult}:${grade}` : d.sessionResult },
+        });
+      }
+      refreshAll();
+      return { message: d.sessionResult ? `Предмет закрыт (${sessionBadgeText(d.sessionResult, grade)})` : "Отметка о закрытии снята" };
+    }
+
+    if (p.kind === "brs") {
+      const d = brsUpdateDraft.parse(p.data);
+      const subj = await prisma.subject.findFirst({ where: { id: d.subjectId, userId }, select: { id: true, brs: true } });
+      if (!subj) throw new Error("Предмет не найден");
+      const current = parseBrs(subj.brs) ?? defaultBrs();
+      const newEntries = d.addEntries.map((e, i) => ({
+        id: `brs_${Date.now().toString(36)}_${i}`,
+        title: e.title,
+        points: roundPoints(e.points),
+        maxPoints: e.maxPoints != null ? roundPoints(e.maxPoints) : null,
+        date: e.date ?? null,
+        note: e.note ?? null,
+      }));
+      const next = {
+        enabled: true,
+        maxTotal: d.maxTotal ?? current.maxTotal,
+        thresholds: {
+          ...current.thresholds,
+          ...(d.thresholds ?? {}),
+        },
+        entries: [...newEntries, ...current.entries],
+      };
+      await prisma.subject.update({ where: { id: subj.id }, data: { brs: next } });
+      refreshAll();
+      const sum = brsSummary(next);
+      return { message: `БРС обновлён: ${formatPoints(sum.total)} / ${formatPoints(sum.maxTotal)} б. (${sum.currentLabel})` };
+    }
+
+    if (p.kind === "note") {
+      const d = noteDraft.parse(p.data);
+      await ownedSubjects(userId, [d.subjectId]);
+      await prisma.note.create({
+        data: { userId, title: d.title, content: d.content, subjectId: d.subjectId, pinned: d.pinned },
+      });
+      refreshAll();
+      return { message: `Заметка «${d.title}» сохранена` };
+    }
+
+    if (p.kind === "subtasks") {
+      const d = subtasksDraft.parse(p.data);
+      const stages = keep(d.stages);
+      if (!stages.length) throw new Error("Ничего не выбрано");
+      const task = await prisma.task.findFirst({ where: { id: d.taskId, userId }, select: { id: true } });
+      if (!task) throw new Error("Задача не найдена");
+      const last = await prisma.subtask.aggregate({ where: { taskId: task.id }, _max: { sortOrder: true } });
+      let order = (last._max.sortOrder ?? 0) + 1;
+      await prisma.subtask.createMany({
+        data: stages.map((title) => ({ userId, taskId: task.id, title, sortOrder: order++ })),
+      });
+      refreshAll();
+      return { message: `Добавлено этапов: ${stages.length}` };
+    }
+
+    if (p.kind === "delete_tasks") {
+      const d = deleteTasksDraft.parse(p.data);
+      const ids = keep(d.ids);
+      if (!ids.length) throw new Error("Ничего не выбрано");
+      const res = await prisma.task.deleteMany({ where: { userId, id: { in: ids } } });
+      refreshAll();
+      return { message: res.count === 1 ? "Задача удалена" : `Удалено задач: ${res.count}` };
     }
     throw new Error("Неизвестное действие");
   });

@@ -60,6 +60,13 @@ model Subject {
   type        String   @default("EXAM")
   examDate    DateTime?
   archived    Boolean  @default(false)
+  // Закрытие предмета к сессии: AUTO (автомат) | CREDIT (зачёт) | PASSED (сдан)
+  sessionResult String?
+  sessionGrade  Int?
+  sessionNote   String?
+  closedAt      DateTime?
+  // БРС (балльно-рейтинговая система): { enabled, maxTotal, thresholds, entries }
+  brs         Json?
   // Направление саморазвития («Изучаю»): не предмет вуза, темы — это его лекции
   selfStudy   Boolean  @default(false)
   // Направление может быть связано с предметом вуза (доп. матан → Матанализ)

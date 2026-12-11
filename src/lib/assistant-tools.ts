@@ -7,6 +7,10 @@ import { dueFields, nextLesson } from "./homework";
 import { dueDay, dueText, isDate, isTime, matchByName, msk, pad, shortDay, timeOf } from "./assistant-utils";
 import type { ToolSpec } from "./groq";
 import { KIND_STAGES, TASK_KIND_VALUES, taskKind, type TaskKind } from "./task-kinds";
+import { brsSummary, defaultBrs, formatPoints, parseBrs, roundPoints, type BrsEntry, type BrsThresholds } from "./brs";
+import { isSubjectClosed, sessionBadgeText } from "./session-status";
+import { newPerDay } from "./subject-view";
+import { daysUntil } from "./utils";
 
 /**
  * Инструменты ассистента. Читающие выполняются сразу; изменяющие только готовят «предложение»,
@@ -14,9 +18,15 @@ import { KIND_STAGES, TASK_KIND_VALUES, taskKind, type TaskKind } from "./task-k
  */
 
 export type ProposalItem = { label: string; detail?: string };
-export type Proposal = { id: string; kind: "tasks" | "events" | "questions" | "task_updates" | "subject"; summary: string; items: ProposalItem[]; data: unknown };
+export type Proposal = {
+  id: string;
+  kind: "tasks" | "events" | "questions" | "task_updates" | "subject" | "session" | "brs" | "note" | "subtasks" | "delete_tasks";
+  summary: string;
+  items: ProposalItem[];
+  data: unknown;
+};
 
-export const READ_TOOLS = new Set(["get_deadlines", "get_schedule", "get_subject", "search"]);
+export const READ_TOOLS = new Set(["get_deadlines", "get_schedule", "get_subject", "get_session_overview", "get_study_plan", "search"]);
 
 const str = { type: "string" };
 const date = { type: "string", description: "YYYY-MM-DD" };
@@ -43,8 +53,24 @@ export const TOOLS: ToolSpec[] = [
     type: "function",
     function: {
       name: "get_subject",
-      description: "Сводка по предмету: экзамен, преподаватель, вопросы (выучено/всего/к повторению), открытые задачи, лекции, пробные экзамены.",
+      description: "Сводка по предмету: экзамен, статус закрытия к сессии, баллы БРС, преподаватель, вопросы, открытые задачи, лекции, пробные экзамены.",
       parameters: { type: "object", properties: { subject: str }, required: ["subject"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_session_overview",
+      description: "Сводка по всей сессии: какие предметы уже закрыты (автомат/зачёт/оценка), какие остались, даты сдачи, прогресс по вопросам и баллы БРС.",
+      parameters: { type: "object", properties: {}, required: [] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_study_plan",
+      description: "План повторения и подготовки на сегодня: сколько вопросов к повторению (SRS), сколько сложных и какой темп до экзаменов.",
+      parameters: { type: "object", properties: { subject: str }, required: [] },
     },
   },
   {
@@ -182,9 +208,121 @@ export const TOOLS: ToolSpec[] = [
       parameters: { type: "object", properties: { subject: str, exam_date: date, exam_time: time, teacher: str }, required: ["subject"] },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "close_subject",
+      description: "Закрыть предмет к сессии (автомат, зачёт или сдан экзамен/дифзачёт с оценкой) или снять отметку о закрытии (после подтверждения).",
+      parameters: {
+        type: "object",
+        properties: {
+          subject: str,
+          result: { type: "string", enum: ["AUTO", "CREDIT", "PASSED"], description: "AUTO — автомат, CREDIT — зачёт, PASSED — сдан экзамен/дифзачёт" },
+          grade: { type: "integer", description: "Оценка 3, 4 или 5 (для AUTO и PASSED; для CREDIT не нужна)" },
+          note: { type: "string", description: "Короткий комментарий, например «по БРС» или «за все лабы»" },
+          reopen: { type: "boolean", description: "true — снять отметку о закрытии предмета" },
+        },
+        required: ["subject"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "update_brs",
+      description: "Добавить баллы БРС по предмету (например, по физике) и/или изменить границы оценок БРС (после подтверждения).",
+      parameters: {
+        type: "object",
+        properties: {
+          subject: str,
+          add_entries: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                title: { type: "string", description: "За что баллы: Лаба №3, КР №1, Посещаемость…" },
+                points: { type: "number", description: "Набранные баллы" },
+                max_points: { type: "number", description: "Максимум за работу (необязательно)" },
+                date,
+                note: str,
+              },
+              required: ["title", "points"],
+            },
+          },
+          max_total: { type: "number", description: "Максимум баллов за курс (обычно 100)" },
+          thresholds: {
+            type: "object",
+            properties: {
+              credit: { type: "number", description: "Порог зачёта / допуска" },
+              grade3: { type: "number", description: "Порог на 3" },
+              grade4: { type: "number", description: "Порог на 4" },
+              grade5: { type: "number", description: "Порог на 5" },
+            },
+          },
+        },
+        required: ["subject"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "create_note",
+      description: "Создать заметку или шпаргалку в Markdown (после подтверждения).",
+      parameters: {
+        type: "object",
+        properties: {
+          title: str,
+          content: { type: "string", description: "Текст заметки (можно Markdown и LaTeX)" },
+          subject: str,
+          pinned: { type: "boolean" },
+        },
+        required: ["title", "content"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "add_subtasks",
+      description: "Добавить этапы (подзадачи) к существующей задаче (после подтверждения). task_id берётся из get_deadlines или search.",
+      parameters: {
+        type: "object",
+        properties: {
+          task_id: str,
+          stages: { type: "array", items: str, description: "Список этапов по порядку" },
+        },
+        required: ["task_id", "stages"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "delete_tasks",
+      description: "Удалить задачи по task_id (после подтверждения). task_id берётся из get_deadlines или search.",
+      parameters: {
+        type: "object",
+        properties: {
+          task_ids: { type: "array", items: str },
+        },
+        required: ["task_ids"],
+      },
+    },
+  },
 ];
 
-type Subject = { id: string; name: string; examDate: Date | null; teacher: string | null; type: string };
+type Subject = {
+  id: string;
+  name: string;
+  examDate: Date | null;
+  teacher: string | null;
+  type: string;
+  sessionResult: string | null;
+  sessionGrade: number | null;
+  sessionNote: string | null;
+  brs: unknown;
+};
 
 export class ToolError extends Error {}
 
@@ -221,7 +359,7 @@ export async function runReadTool(userId: string, subjects: Subject[], name: str
     ]);
     const today = new Date(`${dayKey(now)}T00:00:00.000Z`);
     const exams = subjects
-      .filter((s) => s.examDate && s.examDate >= addDays(now, -1) && s.examDate <= addDays(now, Math.max(days, 30)) && (!subject || s.id === subject.id))
+      .filter((s) => !isSubjectClosed(s) && s.examDate && s.examDate >= addDays(now, -1) && s.examDate <= addDays(now, Math.max(days, 30)) && (!subject || s.id === subject.id))
       .sort((x, y) => x.examDate!.getTime() - y.examDate!.getTime())
       .map((s) => ({ subject: s.name, type: s.type === "EXAM" ? "экзамен" : "зачёт", date: `${shortDay(s.examDate!)} ${timeOf(s.examDate!)}` }));
     return {
@@ -278,15 +416,102 @@ export async function runReadTool(userId: string, subjects: Subject[], name: str
     ]);
     const count = (st: string) => byStatus.find((b) => b.status === st)?._count._all ?? 0;
     const total = byStatus.reduce((x, b) => x + b._count._all, 0);
+    const brsParsed = parseBrs(s.brs);
+    const brs = brsParsed?.enabled
+      ? (() => {
+          const sum = brsSummary(brsParsed);
+          return {
+            total: sum.total,
+            maxTotal: sum.maxTotal,
+            current: sum.currentLabel,
+            nextTarget: sum.nextMilestone ? `${sum.nextMilestone.label} (ещё ${sum.nextMilestone.remaining} б.)` : null,
+            thresholds: brsParsed.thresholds,
+            recentEntries: brsParsed.entries.slice(0, 8).map((e) => ({ title: e.title, points: e.points, maxPoints: e.maxPoints ?? undefined, date: e.date ?? undefined })),
+          };
+        })()
+      : null;
+    const sessionBadge = sessionBadgeText(s.sessionResult, s.sessionGrade);
     return {
       subject: s.name,
       type: s.type === "EXAM" ? "экзамен" : s.type === "CREDIT" ? "зачёт" : s.type,
+      session: sessionBadge ? { closed: true, status: sessionBadge, note: s.sessionNote ?? undefined } : { closed: false },
+      brs,
       examDate: s.examDate ? `${shortDay(s.examDate)} ${timeOf(s.examDate)}` : null,
       teacher: s.teacher,
       questions: { total, learned: count("LEARNED"), inProgress: count("IN_PROGRESS"), needReview: count("REVIEW"), notStarted: count("UNLEARNED"), dueForReviewNow: due },
       openTasks: tasks.map((t) => ({ id: t.id, title: short(t.title), due: dueText(t.dueDate, t.dueTime), type: t.kind && t.kind !== "TASK" ? taskKind(t.kind).full : undefined })),
       lectures,
       mockExams: exams.map((e) => ({ grade: e.grade, date: shortDay(e.startedAt) })),
+    };
+  }
+
+  if (name === "get_session_overview") {
+    const qCounts = await prisma.question.groupBy({
+      by: ["subjectId", "status"],
+      where: { userId, subjectId: { in: subjects.map((s) => s.id) } },
+      _count: { _all: true },
+    });
+    const list = subjects.map((s) => {
+      const rows = qCounts.filter((q) => q.subjectId === s.id);
+      const total = rows.reduce((acc, r) => acc + r._count._all, 0);
+      const learned = rows.find((r) => r.status === "LEARNED")?._count._all ?? 0;
+      const badge = sessionBadgeText(s.sessionResult, s.sessionGrade);
+      const brsParsed = parseBrs(s.brs);
+      const brs = brsParsed?.enabled ? brsSummary(brsParsed) : null;
+      return {
+        subject: s.name,
+        type: s.type === "EXAM" ? "экзамен" : s.type === "CREDIT" ? "зачёт" : s.type,
+        closed: Boolean(badge),
+        status: badge ?? "в процессе",
+        note: s.sessionNote ?? undefined,
+        examDate: s.examDate ? `${shortDay(s.examDate)} ${timeOf(s.examDate)}` : null,
+        daysLeft: s.examDate ? daysUntil(s.examDate) : null,
+        questions: total ? `${learned}/${total}` : undefined,
+        brs: brs ? `${formatPoints(brs.total)}/${formatPoints(brs.maxTotal)} (${brs.currentLabel})` : undefined,
+      };
+    });
+    return {
+      closedCount: list.filter((x) => x.closed).length,
+      openCount: list.filter((x) => !x.closed).length,
+      subjects: list,
+    };
+  }
+
+  if (name === "get_study_plan") {
+    const filterSubject = resolve(subjects, a.subject);
+    const scope = (filterSubject ? [filterSubject] : subjects).filter((s) => !isSubjectClosed(s));
+    const ids = scope.map((s) => s.id);
+    const [dueBySubj, statusBySubj] = await Promise.all([
+      prisma.question.groupBy({
+        by: ["subjectId"],
+        where: { userId, subjectId: { in: ids }, srsReps: { gt: 0 }, srsDue: { lte: now } },
+        _count: { _all: true },
+      }),
+      prisma.question.groupBy({
+        by: ["subjectId", "status"],
+        where: { userId, subjectId: { in: ids } },
+        _count: { _all: true },
+      }),
+    ]);
+    return {
+      today: shortDay(now),
+      subjects: scope.map((s) => {
+        const rows = statusBySubj.filter((r) => r.subjectId === s.id);
+        const total = rows.reduce((acc, r) => acc + r._count._all, 0);
+        const unlearned = rows.find((r) => r.status === "UNLEARNED")?._count._all ?? 0;
+        const hard = rows.find((r) => r.status === "REVIEW")?._count._all ?? 0;
+        const dueNow = dueBySubj.find((r) => r.subjectId === s.id)?._count._all ?? 0;
+        const left = s.examDate ? daysUntil(s.examDate) : null;
+        return {
+          subject: s.name,
+          daysUntilExam: left,
+          dueForReviewNow: dueNow,
+          hardQuestions: hard,
+          unlearned,
+          total,
+          recommendedNewPerDay: newPerDay(unlearned, left),
+        };
+      }),
     };
   }
 
@@ -322,6 +547,16 @@ export type QuestionDraft = { text: string; answer: string | null; kind: string;
 export type QuestionsData = { subjectId: string; lectureId: string | null; questions: QuestionDraft[]; fillAnswers: boolean };
 export type TaskUpdate = { id: string; status?: string; dueDate?: string; dueTime?: string | null };
 export type SubjectUpdate = { id: string; examDate?: string; teacher?: string };
+export type SessionCloseDraft = { subjectId: string; sessionResult: "AUTO" | "CREDIT" | "PASSED" | null; sessionGrade: number | null; sessionNote: string | null };
+export type BrsUpdateDraft = {
+  subjectId: string;
+  addEntries: Omit<BrsEntry, "id">[];
+  maxTotal?: number;
+  thresholds?: BrsThresholds;
+};
+export type NoteDraft = { title: string; content: string; subjectId: string | null; pinned: boolean };
+export type SubtasksDraft = { taskId: string; stages: string[] };
+export type DeleteTasksDraft = { ids: string[] };
 
 const PRIORITIES = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
 const STATUS_LABEL: Record<string, string> = { PLANNED: "в план", IN_PROGRESS: "в процессе", DONE: "выполнено", CANCELLED: "отменено" };
@@ -507,6 +742,141 @@ export async function buildProposal(userId: string, subjects: Subject[], name: s
     }
     if (!items.length) throw new ToolError("Нечего менять");
     return { id: pid(), kind: "subject", summary: `Изменить «${s.name}»`, items, data: upd };
+  }
+
+  if (name === "close_subject") {
+    const s = resolve(subjects, a.subject, true)!;
+    if (a.reopen === true) {
+      return {
+        id: pid(),
+        kind: "session",
+        summary: `Снять отметку о закрытии «${s.name}»`,
+        items: [{ label: s.name, detail: "Вернуть в активную подготовку к сессии" }],
+        data: { subjectId: s.id, sessionResult: null, sessionGrade: null, sessionNote: null } satisfies SessionCloseDraft,
+      };
+    }
+    const res = a.result === "AUTO" || a.result === "CREDIT" || a.result === "PASSED" ? a.result : s.type === "CREDIT" ? "CREDIT" : "AUTO";
+    const gNum = Number(a.grade);
+    const grade = res !== "CREDIT" && Number.isInteger(gNum) && gNum >= 2 && gNum <= 5 ? gNum : null;
+    const note = txt(a.note, 240) || null;
+    const badge = sessionBadgeText(res, grade) ?? "Закрыт";
+    return {
+      id: pid(),
+      kind: "session",
+      summary: `Закрыть «${s.name}» к сессии`,
+      items: [{ label: badge, detail: note ?? undefined }],
+      data: { subjectId: s.id, sessionResult: res, sessionGrade: grade, sessionNote: note } satisfies SessionCloseDraft,
+    };
+  }
+
+  if (name === "update_brs") {
+    const s = resolve(subjects, a.subject, true)!;
+    const existing = parseBrs(s.brs) ?? defaultBrs();
+    const rawEntries = arr(a.add_entries).slice(0, 30);
+    const addEntries: Omit<BrsEntry, "id">[] = [];
+    const items: ProposalItem[] = [];
+    for (const e of rawEntries) {
+      const title = txt(e.title, 120);
+      const pts = Number(e.points);
+      if (!title || !Number.isFinite(pts)) continue;
+      const maxRaw = e.max_points != null ? Number(e.max_points) : null;
+      const maxPoints = maxRaw != null && Number.isFinite(maxRaw) && maxRaw >= 0 ? roundPoints(maxRaw) : null;
+      const dt = isDate(e.date) ? e.date : null;
+      const note = txt(e.note, 300) || null;
+      addEntries.push({ title, points: roundPoints(pts), maxPoints, date: dt, note });
+      items.push({
+        label: `${title}: ${pts > 0 ? `+${formatPoints(pts)}` : formatPoints(pts)}${maxPoints != null ? ` / ${formatPoints(maxPoints)}` : " б."}`,
+        detail: [dt, note].filter(Boolean).join(" · ") || undefined,
+      });
+    }
+    const maxTotalRaw = a.max_total != null ? Number(a.max_total) : undefined;
+    const maxTotal = maxTotalRaw != null && Number.isFinite(maxTotalRaw) && maxTotalRaw > 0 && maxTotalRaw <= 10000 ? roundPoints(maxTotalRaw) : undefined;
+    let thresholds: BrsThresholds | undefined;
+    if (a.thresholds && typeof a.thresholds === "object" && !Array.isArray(a.thresholds)) {
+      const t = a.thresholds as Record<string, unknown>;
+      const num = (v: unknown) => {
+        if (v === null) return null;
+        const n = Number(v);
+        return v !== undefined && Number.isFinite(n) && n >= 0 && n <= 10000 ? roundPoints(n) : undefined;
+      };
+      const next: BrsThresholds = {};
+      const credit = num(t.credit);
+      const grade3 = num(t.grade3);
+      const grade4 = num(t.grade4);
+      const grade5 = num(t.grade5);
+      if (credit !== undefined) next.credit = credit;
+      if (grade3 !== undefined) next.grade3 = grade3;
+      if (grade4 !== undefined) next.grade4 = grade4;
+      if (grade5 !== undefined) next.grade5 = grade5;
+      if (Object.keys(next).length) {
+        thresholds = next;
+        const parts = [
+          next.credit != null ? `зачёт от ${formatPoints(next.credit)}` : "",
+          next.grade3 != null ? `«3» от ${formatPoints(next.grade3)}` : "",
+          next.grade4 != null ? `«4» от ${formatPoints(next.grade4)}` : "",
+          next.grade5 != null ? `«5» от ${formatPoints(next.grade5)}` : "",
+        ].filter(Boolean);
+        items.push({ label: "Обновить границы оценок", detail: parts.join(" · ") || "Сброс выбранных границ" });
+      }
+    }
+    if (maxTotal !== undefined) {
+      items.push({ label: `Максимум БРС: ${formatPoints(maxTotal)} б.` });
+    }
+    if (!items.length) throw new ToolError("Укажи баллы или границы оценок БРС");
+    const addedSum = roundPoints(addEntries.reduce((acc, e) => acc + e.points, 0));
+    const currentSum = brsSummary(existing).total;
+    const totalAfter = roundPoints(currentSum + addedSum);
+    return {
+      id: pid(),
+      kind: "brs",
+      summary: addEntries.length ? `БРС «${s.name}» (${formatPoints(currentSum)} → ${formatPoints(totalAfter)} б.)` : `Настроить БРС «${s.name}»`,
+      items,
+      data: { subjectId: s.id, addEntries, maxTotal, thresholds } satisfies BrsUpdateDraft,
+    };
+  }
+
+  if (name === "create_note") {
+    const title = txt(a.title, 160);
+    const content = txt(a.content, 16000);
+    if (!title || !content) throw new ToolError("Нужны заголовок и текст заметки");
+    const subject = resolve(subjects, a.subject);
+    const pinned = Boolean(a.pinned);
+    return {
+      id: pid(),
+      kind: "note",
+      summary: subject ? `Создать заметку в «${subject.name}»` : "Создать заметку",
+      items: [{ label: title, detail: short(content.replace(/\s+/g, " "), 140) }],
+      data: { title, content, subjectId: subject?.id ?? null, pinned } satisfies NoteDraft,
+    };
+  }
+
+  if (name === "add_subtasks") {
+    const taskId = txt(a.task_id, 64);
+    const stages = (Array.isArray(a.stages) ? a.stages : []).map((x) => txt(x, 200)).filter(Boolean).slice(0, 15);
+    if (!taskId || !stages.length) throw new ToolError("Нужны task_id и список этапов");
+    const task = await prisma.task.findFirst({ where: { id: taskId, userId }, select: { id: true, title: true } });
+    if (!task) throw new ToolError("Задача не найдена — найди id через get_deadlines или search");
+    return {
+      id: pid(),
+      kind: "subtasks",
+      summary: `Добавить этапы в «${short(task.title, 60)}»`,
+      items: stages.map((st) => ({ label: st })),
+      data: { taskId: task.id, stages } satisfies SubtasksDraft,
+    };
+  }
+
+  if (name === "delete_tasks") {
+    const ids = (Array.isArray(a.task_ids) ? a.task_ids : []).map((x) => String(x)).filter(Boolean).slice(0, 20);
+    if (!ids.length) throw new ToolError("Пустой список задач");
+    const tasks = await prisma.task.findMany({ where: { userId, id: { in: ids } }, select: { id: true, title: true, dueDate: true, dueTime: true } });
+    if (!tasks.length) throw new ToolError("Задачи не найдены");
+    return {
+      id: pid(),
+      kind: "delete_tasks",
+      summary: tasks.length === 1 ? "Удалить задачу" : `Удалить задачи (${tasks.length})`,
+      items: tasks.map((t) => ({ label: t.title, detail: dueText(t.dueDate, t.dueTime) })),
+      data: { ids: tasks.map((t) => t.id) } satisfies DeleteTasksDraft,
+    };
   }
 
   throw new ToolError(`Неизвестный инструмент ${name}`);

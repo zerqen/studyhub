@@ -7,6 +7,7 @@ import { daysUntil, formatDate } from "@/lib/utils";
 import { kindMeta } from "@/lib/schedule";
 import { SUBJECT_TYPES } from "@/lib/constants";
 import { taskKind } from "@/lib/task-kinds";
+import { isSubjectClosed, sessionBadgeText } from "@/lib/session-status";
 import { EmptyState } from "@/components/ui/empty";
 import { TodayLessons } from "@/components/dashboard/today-lessons";
 import { FocusBar, FocusProvider } from "@/components/dashboard/focus";
@@ -24,8 +25,10 @@ function greeting(now: Date) {
   return "Добрый вечер";
 }
 
-/** Подпись под предметом: ближайший срок, иначе экзамен или тип отчётности */
-function nextLabel(s: { next: { kind: string; title: string; dueDate: Date | null } | null; examDate: Date | null; type: string }) {
+/** Подпись под предметом: закрыт к сессии, ближайший срок, иначе экзамен или тип отчётности */
+function nextLabel(s: { next: { kind: string; title: string; dueDate: Date | null } | null; examDate: Date | null; type: string; sessionResult?: string | null; sessionGrade?: number | null }) {
+  const closed = sessionBadgeText(s.sessionResult, s.sessionGrade);
+  if (closed) return { text: `✓ ${closed}`, urgent: false };
   if (s.next?.dueDate) {
     const d = daysUntil(s.next.dueDate) ?? 99;
     const what = s.next.kind === "TASK" ? s.next.title : taskKind(s.next.kind).label;
@@ -59,9 +62,15 @@ export default async function DashboardPage() {
   const weekCount = weekGroups.reduce((n, g) => n + g.items.length, 0);
 
   const exams = data.subjects
-    .filter((s) => s.examDate && (daysUntil(s.examDate) ?? -1) >= 0)
-    .sort((a, b) => (a.examDate?.getTime() ?? 0) - (b.examDate?.getTime() ?? 0));
-  const firstExamDays = exams.length ? daysUntil(exams[0].examDate) : null;
+    .filter((s) => (s.examDate && (daysUntil(s.examDate) ?? -1) >= 0) || isSubjectClosed(s))
+    .sort((a, b) => {
+      const ca = isSubjectClosed(a) ? 1 : 0;
+      const cb = isSubjectClosed(b) ? 1 : 0;
+      if (ca !== cb) return ca - cb;
+      return (a.examDate?.getTime() ?? Number.MAX_SAFE_INTEGER) - (b.examDate?.getTime() ?? Number.MAX_SAFE_INTEGER);
+    });
+  const firstOpenExam = exams.find((s) => !isSubjectClosed(s) && s.examDate);
+  const firstExamDays = firstOpenExam ? daysUntil(firstOpenExam.examDate) : null;
 
   return (
     <FocusProvider>
@@ -111,6 +120,7 @@ export default async function DashboardPage() {
               ) : (
                 <ul>
                   {exams.slice(0, 6).map((e) => {
+                    const closed = sessionBadgeText(e.sessionResult, e.sessionGrade);
                     const hasQ = e.questionsTotal > 0;
                     const hasL = e.lecturesTotal > 0;
                     const share = hasQ
@@ -124,7 +134,13 @@ export default async function DashboardPage() {
                           <Link href={hasQ ? `/subjects/${e.id}` : `/learn/${e.id}`} className="min-w-0 truncate text-sm font-medium hover:text-accent">
                             {e.name}
                           </Link>
-                          <span className="heading shrink-0 text-sm">{formatDate(e.examDate, "d MMM").replace(".", "")}</span>
+                          {closed ? (
+                            <span className="shrink-0 rounded-md bg-success/15 px-2 py-0.5 text-xs font-semibold text-success">
+                              ✓ {closed}
+                            </span>
+                          ) : e.examDate ? (
+                            <span className="heading shrink-0 text-sm">{formatDate(e.examDate, "d MMM").replace(".", "")}</span>
+                          ) : null}
                         </div>
                         <div className="flex items-center gap-2.5">
                           <div

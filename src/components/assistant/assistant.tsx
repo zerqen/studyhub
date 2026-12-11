@@ -16,18 +16,19 @@ type Card = Proposal & { state: CardState; excluded: number[]; result?: string; 
 type Msg = { id: string; role: "user" | "assistant"; content: string; cards?: Card[] };
 
 const SUGGESTIONS: [string, boolean][] = [
+  ["Как дела с сессией и что осталось закрыть?", true],
   ["Что мне сдавать на этой неделе?", true],
-  ["Какие пары завтра?", true],
-  ["Когда ближайший экзамен и сколько вопросов там ещё не выучено?", true],
-  ["Задали ДЗ по физике: задачи 3.15–3.20 к следующей паре", false],
-  ["Вот вопросы к экзамену по матанализу:\n1. \n2. \n3. ", false],
+  ["Что лучше поучить и повторить сегодня?", true],
+  ["Добавь 8 баллов в БРС по физике за лабу №", false],
+  ["Закрыл предмет автоматом на 5: ", false],
 ];
 
 /** Быстрые подсказки над полем ввода (когда разговор уже идёт) */
 const CHIPS: [string, string, boolean][] = [
+  ["Сводка по сессии", "Как дела с сессией и что осталось закрыть?", true],
+  ["+ баллы БРС", "Добавь баллы в БРС по физике: ", false],
   ["Добавить ДЗ", "Задали ДЗ по ", false],
-  ["Что у меня на неделе?", "Что мне сдавать на этой неделе?", true],
-  ["Какие пары завтра?", "Какие пары завтра?", true],
+  ["Что повторить?", "Что лучше поучить и повторить сегодня?", true],
 ];
 
 const headBtn =
@@ -119,7 +120,7 @@ export function Assistant({ storageKey }: { storageKey: string }) {
         if (!r.ok) throw new Error(r.error);
         if (r.data?.wait) {
           for (let s = Math.min(90, r.data.wait + 1); s > 0; s--) {
-            setStatus(`Бесплатный лимит Groq — продолжу через ${s} с`);
+            setStatus(`Бесплатный лимит ИИ — продолжу через ${s} с`);
             await sleep(1000);
           }
           setStatus("Думаю…");
@@ -129,7 +130,7 @@ export function Assistant({ storageKey }: { storageKey: string }) {
         setMessages((m) => [...m, { id: uid(), role: "assistant", content: r.data?.reply ?? "", cards }]);
         return;
       }
-      throw new Error("Лимит Groq не освобождается — попробуй через пару минут");
+      throw new Error("Лимит ИИ не освобождается — попробуй через пару минут");
     } catch (e) {
       setMessages((m) => [...m, { id: uid(), role: "assistant", content: `⚠️ ${e instanceof Error ? e.message : "Не получилось"}` }]);
     } finally {
@@ -204,7 +205,7 @@ export function Assistant({ storageKey }: { storageKey: string }) {
             </span>
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="heading text-lg leading-tight">Ассистент</span>
-              <span className="truncate text-xs text-muted">видит задачи, предметы и календарь</span>
+              <span className="truncate text-xs text-muted">видит задачи, сессию, БРС и календарь</span>
             </span>
             {messages.length ? (
               <button type="button" onClick={() => setMessages([])} title="Новый чат" aria-label="Новый чат" disabled={busy} className={headBtn}>
@@ -338,7 +339,7 @@ function ProposalCard({ card, onToggle, onConfirm, onCancel }: { card: Card; onT
                 </div>
                 {it.detail ? <div className="mt-0.5 text-xs text-muted">{it.detail}</div> : null}
               </div>
-              {active && card.items.length > 1 && card.kind !== "subject" ? (
+              {active && card.items.length > 1 && !["subject", "session", "brs", "note"].includes(card.kind) ? (
                 <button
                   onClick={() => onToggle(i)}
                   className="mt-0.5 rounded p-0.5 text-muted hover:bg-subtle hover:text-fg"

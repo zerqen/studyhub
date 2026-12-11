@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/session";
 import { subjectProgress, learnedShare, taskShare } from "@/lib/progress";
 import { parseSectionsJson } from "@/lib/pdf-outline";
+import { parseBrs } from "@/lib/brs";
 import { SubjectWorkspace, type SubjectData } from "@/components/subjects/subject-workspace";
 
 export default async function SubjectPage({
@@ -30,6 +31,10 @@ export default async function SubjectPage({
       type: true,
       examDate: true,
       archived: true,
+      sessionResult: true,
+      sessionGrade: true,
+      sessionNote: true,
+      brs: true,
       questions: {
         orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
         select: {
@@ -82,6 +87,7 @@ export default async function SubjectPage({
 
   const data: SubjectData = {
     ...subject,
+    brs: parseBrs(subject.brs),
     examDate: subject.examDate ? format(subject.examDate, "yyyy-MM-dd") : "",
     tasks: subject.tasks.map((t) => ({ ...t, dueDate: t.dueDate ? t.dueDate.toISOString() : null })),
     notes: subject.notes.map((n) => ({ ...n, updatedAt: n.updatedAt.toISOString() })),

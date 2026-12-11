@@ -1,9 +1,11 @@
 import Link from "next/link";
-import { BookOpen } from "lucide-react";
+import { BookOpen, CheckCircle2 } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/session";
 import { subjectShort } from "@/lib/home";
 import { plural, semesterText, untilText } from "@/lib/subject-view";
+import { brsSummary, formatPoints, parseBrs } from "@/lib/brs";
+import { sessionBadgeText } from "@/lib/session-status";
 import { taskKind } from "@/lib/task-kinds";
 import { daysUntil, formatDate } from "@/lib/utils";
 import { EmptyState } from "@/components/ui/empty";
@@ -18,6 +20,9 @@ type Row = {
   type: string;
   teacher: string | null;
   examDate: Date | null;
+  sessionResult: string | null;
+  sessionGrade: number | null;
+  brs: unknown;
   questions: { status: string }[];
   tasks: { status: string; kind: string; title: string; dueDate: Date | null }[];
 };
@@ -54,6 +59,9 @@ export default async function SubjectsPage({ searchParams }: { searchParams: Pro
       type: true,
       teacher: true,
       examDate: true,
+      sessionResult: true,
+      sessionGrade: true,
+      brs: true,
       questions: { select: { status: true } },
       tasks: { select: { status: true, kind: true, title: true, dueDate: true } },
     },
@@ -93,6 +101,9 @@ export default async function SubjectsPage({ searchParams }: { searchParams: Pro
                     const next = nextDue(s.tasks);
                     const share = s.questions.length ? Math.round((learned / s.questions.length) * 100) : 0;
                     const examSoon = s.examDate ? daysUntil(s.examDate) : null;
+                    const closed = sessionBadgeText(s.sessionResult, s.sessionGrade);
+                    const brsParsed = parseBrs(s.brs);
+                    const brs = brsParsed?.enabled ? brsSummary(brsParsed) : null;
                     return (
                       <Link key={s.id} href={`/subjects/${s.id}`} className="card card-hover flex flex-col gap-3 rounded-[14px] px-[18px] py-4">
                         <div className="flex items-start gap-3">
@@ -103,7 +114,12 @@ export default async function SubjectsPage({ searchParams }: { searchParams: Pro
                             <span className="text-[15px] font-semibold leading-snug">{s.name}</span>
                             <span className="truncate text-xs text-muted">{s.teacher || "преподаватель не указан"}</span>
                           </span>
-                          {s.examDate ? (
+                          {closed ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-success/15 px-2 py-0.5 text-xs font-semibold text-success">
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              {closed}
+                            </span>
+                          ) : s.examDate ? (
                             <span className={`heading shrink-0 whitespace-nowrap text-sm ${examSoon !== null && examSoon >= 0 && examSoon <= 3 ? "text-urgent" : ""}`}>
                               {formatDate(s.examDate, "d MMM").replace(".", "")}
                             </span>
@@ -112,6 +128,7 @@ export default async function SubjectsPage({ searchParams }: { searchParams: Pro
                         <div className="flex flex-wrap gap-x-3.5 gap-y-1.5 text-xs text-muted">
                           <span>{s.questions.length ? `вопросы ${learned} / ${s.questions.length}` : "вопросов нет"}</span>
                           <span>{openTasks ? `${openTasks} ${plural(openTasks, "задача", "задачи", "задач")}` : "задач нет"}</span>
+                          {brs ? <span className="font-medium text-fg/80">БРС {formatPoints(brs.total)}/{formatPoints(brs.maxTotal)}</span> : null}
                           {next ? <span className={next.urgent ? "font-semibold text-urgent" : ""}>{next.text}</span> : null}
                         </div>
                         <div

@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, Search } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { globalSearch, type SearchHit } from "@/actions/search";
+import { globalSearch } from "@/actions/search";
+import type { SearchHit } from "@/lib/search-materials";
 import { subjectShort } from "@/lib/home";
 import { cn } from "@/lib/utils";
 import { openAssistant } from "./app-shell";
