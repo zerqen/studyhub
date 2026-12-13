@@ -26,6 +26,16 @@ export const mobileTaskSelect = {
     },
     orderBy: { sortOrder: "asc" as const },
   },
+  contextualComments: {
+    select: {
+      id: true,
+      taskId: true,
+      content: true,
+      createdAt: true,
+      updatedAt: true,
+    },
+    orderBy: { createdAt: "asc" as const },
+  },
 };
 
 export function serializeMobileTask(t: {
@@ -53,6 +63,13 @@ export function serializeMobileTask(t: {
     sortOrder: number;
     updatedAt: Date;
   }[];
+  contextualComments?: {
+    id: string;
+    taskId: string | null;
+    content: string;
+    createdAt: Date;
+    updatedAt: Date;
+  }[];
 }) {
   return {
     id: t.id,
@@ -78,6 +95,13 @@ export function serializeMobileTask(t: {
       note: st.note,
       sortOrder: st.sortOrder,
       updatedAt: st.updatedAt.toISOString(),
+    })),
+    comments: (t.contextualComments ?? []).map((c) => ({
+      id: c.id,
+      taskId: c.taskId ?? t.id,
+      content: c.content,
+      createdAt: c.createdAt.toISOString(),
+      updatedAt: c.updatedAt.toISOString(),
     })),
   };
 }

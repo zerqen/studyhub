@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 import ru.studyhub.app.StudyHubApplication
 import ru.studyhub.app.data.AttachmentDto
 import ru.studyhub.app.data.AuthSession
+import ru.studyhub.app.data.BrsDataDto
 import ru.studyhub.app.data.QuickTaskParsed
 import ru.studyhub.app.data.StudyHubSnapshot
 
@@ -86,6 +87,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   fun syncNow() {
     viewModelScope.launch { repo.syncNow() }
+  }
+
+  fun updateSubjectSession(
+    subjectId: String,
+    sessionResult: String?,
+    sessionGrade: Int?,
+    sessionNote: String?,
+  ) {
+    viewModelScope.launch {
+      repo.updateSubject(
+        subjectId = subjectId,
+        sessionResult = sessionResult,
+        sessionGrade = sessionGrade,
+        sessionNote = sessionNote,
+        includeSession = true,
+      )
+    }
+  }
+
+  fun updateSubjectBrs(subjectId: String, brs: BrsDataDto) {
+    viewModelScope.launch {
+      repo.updateSubject(
+        subjectId = subjectId,
+        brs = brs,
+        includeBrs = true,
+      )
+    }
   }
 
   fun setThemeMode(mode: String) {

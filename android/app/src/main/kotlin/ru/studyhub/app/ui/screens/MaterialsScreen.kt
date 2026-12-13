@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -80,6 +81,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ru.studyhub.app.data.AttachmentDto
+import ru.studyhub.app.data.BrsDataDto
+import ru.studyhub.app.data.BrsHelper
 import ru.studyhub.app.data.DateHelpers
 import ru.studyhub.app.data.FileKind
 import ru.studyhub.app.data.FileSort
@@ -114,6 +117,7 @@ private enum class SubjectTab(val label: String) {
   FILES("Файлы"),
   TASKS("Задачи"),
   QUESTIONS("Вопросы"),
+  BRS("БРС"),
 }
 
 private val NOTE_COLORS = listOf("#fde68a", "#bfdbfe", "#bbf7d0", "#fecdd3", "#e9d5ff", "#fed7aa")
@@ -139,6 +143,8 @@ fun MaterialsScreen(
   onOpenAttachment: (AttachmentDto) -> Unit = {},
   onUploadFile: (parentType: String?, parentId: String?, fileName: String, mimeType: String, bytes: ByteArray, uploadKey: String) -> Unit = { _, _, _, _, _, _ -> },
   onDeleteAttachment: (String) -> Unit = {},
+  onUpdateSubjectSession: (subjectId: String, result: String?, grade: Int?, note: String?) -> Unit = { _, _, _, _ -> },
+  onUpdateSubjectBrs: (subjectId: String, brs: BrsDataDto) -> Unit = { _, _ -> },
 ) {
   val selectedSubject = selectedSubjectId?.let { id ->
     snapshot.subjects.firstOrNull { it.id == id }
@@ -164,6 +170,8 @@ fun MaterialsScreen(
         onUploadFile("subject", selectedSubject.id, name, mime, bytes, "subject:${selectedSubject.id}")
       },
       onDeleteAttachment = onDeleteAttachment,
+      onUpdateSession = { res, gr, nt -> onUpdateSubjectSession(selectedSubject.id, res, gr, nt) },
+      onUpdateBrs = { brs -> onUpdateSubjectBrs(selectedSubject.id, brs) },
     )
     return
   }
@@ -513,13 +521,21 @@ private fun SubjectDetailView(
   onOpenAttachment: (AttachmentDto) -> Unit = {},
   onUploadSubjectFile: (fileName: String, mimeType: String, bytes: ByteArray) -> Unit = { _, _, _ -> },
   onDeleteAttachment: (String) -> Unit = {},
+  onUpdateSession: (result: String?, grade: Int?, note: String?) -> Unit = { _, _, _ -> },
+  onUpdateBrs: (BrsDataDto) -> Unit = {},
 ) {
   val colors = StudyHubThemeColors.current
   val context = LocalContext.current
   val subColor = parseHexColor(subject.color, colors.accent)
   var tab by rememberSaveable(subject.id) { mutableStateOf(SubjectTab.LECTURES) }
   var showFormulaSheet by rememberSaveable(subject.id) { mutableStateOf(false) }
+  var showSessionSheet by rememberSaveable(subject.id) { mutableStateOf(false) }
   var pendingDeleteAttachment by remember { mutableStateOf<AttachmentDto?>(null) }
+  val showBrs = subject.brs?.enabled == true || BrsHelper.isPhysicsSubject(subject.name)
+  val brsSummary = remember(subject.brs) { subject.brs?.takeIf { it.enabled }?.let(BrsHelper::summary) }
+  val closedBadge = remember(subject.sessionResult, subject.sessionGrade) {
+    BrsHelper.sessionBadgeText(subject.sessionResult, subject.sessionGrade)
+  }
 
   val subjectLectures = remember(snapshot.lectures, subject.id) {
     snapshot.lectures.filter { it.subjectId == subject.id }
@@ -587,7 +603,21 @@ private fun SubjectDetailView(
               overflow = TextOverflow.Ellipsis,
             )
             val examDays = DateHelpers.daysUntil(subject.examDate)
-            if (examDays != null && examDays >= 0) {
+            if (closedBadge != null) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = colors.success, modifier = Modifier.size(14.dp))
+                Text(
+                  text = listOfNotNull(closedBadge, subject.sessionNote).joinToString(" · "),
+                  style = MaterialTheme.typography.labelMedium,
+                  color = colors.success,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            } else if (examDays != null && examDays >= 0) {
               Text(
                 text = "Экзамен ${DateHelpers.inDaysRu(examDays)} (${DateHelpers.formatShortDate(subject.examDate)})",
                 style = MaterialTheme.typography.labelMedium,
@@ -609,18 +639,53 @@ private fun SubjectDetailView(
 
       item {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          items(SubjectTab.entries) { t ->
-            val count = when (t) {
-              SubjectTab.LECTURES -> subjectLectures.size
-              SubjectTab.NOTES -> subjectNotes.size
-              SubjectTab.FILES -> subjectFiles.size
-              SubjectTab.TASKS -> subjectTasks.size
-              SubjectTab.QUESTIONS -> subjectQuestions.size
+          item {
+            FilterChip(
+              selected = closedBadge != null,
+              onClick = { showSessionSheet = true },
+              leadingIcon = {
+                Icon(
+                  Icons.Rounded.CheckCircle,
+                  contentDescription = null,
+                  modifier = Modifier.size(16.dp),
+                )
+              },
+              label = { Text(closedBadge ?: "Закрыть к сессии") },
+            )
+          }
+          if (!showBrs) {
+            item {
+              FilterChip(
+                selected = false,
+                onClick = {
+                  onUpdateBrs(subject.brs?.copy(enabled = true) ?: BrsHelper.defaultBrs())
+                  tab = SubjectTab.BRS
+                },
+                label = { Text("+ Включить БРС") },
+              )
+            }
+          }
+        }
+      }
+
+      item {
+        val visibleTabs = remember(showBrs) {
+          SubjectTab.entries.filter { it != SubjectTab.BRS || showBrs }
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          items(visibleTabs) { t ->
+            val suffix = when (t) {
+              SubjectTab.LECTURES -> " (${subjectLectures.size})"
+              SubjectTab.NOTES -> " (${subjectNotes.size})"
+              SubjectTab.FILES -> " (${subjectFiles.size})"
+              SubjectTab.TASKS -> " (${subjectTasks.size})"
+              SubjectTab.QUESTIONS -> " (${subjectQuestions.size})"
+              SubjectTab.BRS -> brsSummary?.let { " (${BrsHelper.formatPoints(it.total)})" } ?: ""
             }
             FilterChip(
               selected = tab == t,
               onClick = { tab = t },
-              label = { Text("${t.label} ($count)") },
+              label = { Text("${t.label}$suffix") },
             )
           }
         }
@@ -733,10 +798,27 @@ private fun SubjectDetailView(
             }
           }
         }
+        SubjectTab.BRS -> {
+          item {
+            BrsTabSection(
+              subjectColor = subColor,
+              initial = subject.brs,
+              onSave = onUpdateBrs,
+            )
+          }
+        }
       }
 
       item { Spacer(modifier = Modifier.height(84.dp)) }
     }
+  }
+
+  if (showSessionSheet) {
+    SessionCloseSheet(
+      subject = subject,
+      onDismiss = { showSessionSheet = false },
+      onSave = onUpdateSession,
+    )
   }
 
   if (showFormulaSheet) {
@@ -804,15 +886,33 @@ private fun SubjectListCard(
           )
         }
         Column(modifier = Modifier.weight(1f)) {
+          val closed = BrsHelper.sessionBadgeText(subject.sessionResult, subject.sessionGrade)
+          val brs = subject.brs?.takeIf { it.enabled }?.let(BrsHelper::summary)
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+              text = subject.name,
+              style = MaterialTheme.typography.titleMedium,
+              color = colors.fg,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f, fill = false),
+            )
+            if (closed != null) {
+              Box(
+                modifier = Modifier
+                  .clip(RoundedCornerShape(6.dp))
+                  .background(colors.success.copy(alpha = 0.14f))
+                  .padding(horizontal = 6.dp, vertical = 2.dp),
+              ) {
+                Text(closed, style = MaterialTheme.typography.labelSmall, color = colors.success)
+              }
+            }
+          }
           Text(
-            text = subject.name,
-            style = MaterialTheme.typography.titleMedium,
-            color = colors.fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          Text(
-            text = "Лекций: $lectureCount · Заметок: $noteCount · Задач: $openTaskCount",
+            text = buildString {
+              append("Лекций: $lectureCount · Заметок: $noteCount · Задач: $openTaskCount")
+              if (brs != null) append(" · БРС ${BrsHelper.formatPoints(brs.total)}/${BrsHelper.formatPoints(brs.maxTotal)}")
+            },
             style = MaterialTheme.typography.labelMedium,
             color = colors.muted,
           )

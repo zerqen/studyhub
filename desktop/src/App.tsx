@@ -282,6 +282,7 @@ export function App() {
               onRevealAttachment={handleRevealAttachment}
               onUploadSubjectFile={(sid) => void runUpload(`subject:${sid}`, "subject", sid)}
               onDeleteAttachment={handleDeleteAttachment}
+              onUpdateSubject={(sid, patch) => void window.studyhub.updateSubject(sid, patch)}
             />
           ) : null}
 
@@ -335,7 +336,8 @@ export function App() {
         <TaskModal
           existingTask={editingTask}
           subjects={snapshot.subjects}
-          attachments={editingTask ? snapshot.attachments.filter((a) => a.taskId === editingTask.id) : []}
+          attachments={editingTask ? snapshot.attachments.filter((a) => a.taskId === editingTask.id && !a.commentId) : []}
+          allAttachments={snapshot.attachments}
           cachedIds={cachedSet}
           busyAttachmentId={busyAttachmentId}
           isUploading={Boolean(editingTask && uploadingKey === `task:${editingTask.id}`)}

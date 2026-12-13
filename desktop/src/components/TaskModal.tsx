@@ -1,7 +1,9 @@
 import { useState } from "react";
-import { Check, Plus, Trash2, X } from "lucide-react";
+import { Check, MessageSquare, Plus, Trash2, X } from "lucide-react";
 import type { AttachmentDto, SubjectDto, TaskDto } from "../../electron/types";
+import { formatShortDate } from "../lib/date";
 import { AttachmentList } from "./AttachmentList";
+import { MarkdownView } from "./MarkdownView";
 
 const STAGE_TEMPLATES: Record<string, string[]> = {
   LAB: ["Прочитать методичку", "Теория в конспект", "Подготовить таблицы", "Выполнить на паре", "Расчёты и графики", "Оформить отчёт", "Защитить"],
@@ -28,6 +30,7 @@ export function TaskModal({
   existingTask,
   subjects,
   attachments,
+  allAttachments,
   cachedIds,
   busyAttachmentId,
   isUploading,
@@ -47,6 +50,7 @@ export function TaskModal({
   existingTask: TaskDto | null;
   subjects: SubjectDto[];
   attachments: AttachmentDto[];
+  allAttachments: AttachmentDto[];
   cachedIds: ReadonlySet<string>;
   busyAttachmentId: string | null;
   isUploading: boolean;
@@ -324,6 +328,40 @@ export function TaskModal({
                   onOpen={onOpenAttachment}
                   onDelete={onDeleteAttachment}
                 />
+              </div>
+
+              <div className="border-t border-line pt-3">
+                <div className="mb-2 flex items-center gap-1.5 text-sm font-semibold">
+                  <MessageSquare className="h-4 w-4 text-accent" />
+                  Комментарии ({existingTask.comments?.length ?? 0})
+                </div>
+                {!existingTask.comments?.length ? (
+                  <p className="text-xs text-muted">Комментариев пока нет</p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {existingTask.comments.map((c) => {
+                      const cFiles = allAttachments.filter((a) => a.commentId === c.id);
+                      return (
+                        <div key={c.id} className="rounded-xl border border-line bg-bg/50 p-3">
+                          <div className="mb-1 text-[11px] text-muted">{formatShortDate(c.createdAt)}</div>
+                          <div className="text-sm">
+                            <MarkdownView content={c.content} />
+                          </div>
+                          {cFiles.length > 0 ? (
+                            <div className="mt-2">
+                              <AttachmentList
+                                attachments={cFiles}
+                                cachedIds={cachedIds}
+                                busyId={busyAttachmentId}
+                                onOpen={onOpenAttachment}
+                              />
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </>
           ) : null}

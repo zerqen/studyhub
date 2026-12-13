@@ -5,6 +5,7 @@ import { MOBILE_ATTACHMENT_SELECT, serializeMobileAttachment } from "@/lib/mobil
 import { getScheduleEvents } from "@/lib/queries";
 import { expandEvents, kindMeta } from "@/lib/schedule";
 import { subjectProgress } from "@/lib/progress";
+import { parseBrs } from "@/lib/brs";
 import { dayKey } from "@/lib/utils";
 
 export async function GET(req: Request) {
@@ -32,6 +33,10 @@ export async function GET(req: Request) {
         color: true,
         type: true,
         examDate: true,
+        sessionResult: true,
+        sessionGrade: true,
+        sessionNote: true,
+        brs: true,
         questions: { select: { status: true } },
         tasks: { select: { status: true } },
       },
@@ -66,6 +71,16 @@ export async function GET(req: Request) {
             updatedAt: true,
           },
           orderBy: { sortOrder: "asc" },
+        },
+        contextualComments: {
+          select: {
+            id: true,
+            taskId: true,
+            content: true,
+            createdAt: true,
+            updatedAt: true,
+          },
+          orderBy: { createdAt: "asc" },
         },
       },
       orderBy: [{ dueDate: { sort: "asc", nulls: "last" } }, { updatedAt: "desc" }],
@@ -172,6 +187,10 @@ export async function GET(req: Request) {
       color: s.color,
       type: s.type,
       examDate: s.examDate ? s.examDate.toISOString() : null,
+      sessionResult: s.sessionResult,
+      sessionGrade: s.sessionGrade,
+      sessionNote: s.sessionNote,
+      brs: parseBrs(s.brs),
       questionsTotal: s.questions.length,
       questionsLearned: s.questions.filter((q) => q.status === "LEARNED").length,
       progress: subjectProgress({ questions: s.questions, tasks: s.tasks }),
@@ -200,6 +219,13 @@ export async function GET(req: Request) {
         note: st.note,
         sortOrder: st.sortOrder,
         updatedAt: st.updatedAt.toISOString(),
+      })),
+      comments: t.contextualComments.map((c) => ({
+        id: c.id,
+        taskId: c.taskId ?? t.id,
+        content: c.content,
+        createdAt: c.createdAt.toISOString(),
+        updatedAt: c.updatedAt.toISOString(),
       })),
     })),
     todayEvents,

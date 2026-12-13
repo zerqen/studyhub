@@ -7,6 +7,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -49,6 +53,23 @@ class StudyHubApi {
     withContext(Dispatchers.IO) {
       val req = authBuilder(token, "/api/mobile/sync").get().build()
       executeJson(req)
+    }
+
+  suspend fun updateSubject(token: String, id: String, payload: UpdateSubjectRequest): SubjectDto =
+    withContext(Dispatchers.IO) {
+      val obj = buildJsonObject {
+        if (payload.includeSession) {
+          put("sessionResult", payload.sessionResult?.let(::JsonPrimitive) ?: JsonNull)
+          put("sessionGrade", payload.sessionGrade?.let(::JsonPrimitive) ?: JsonNull)
+          put("sessionNote", payload.sessionNote?.let(::JsonPrimitive) ?: JsonNull)
+        }
+        if (payload.includeBrs) {
+          put("brs", payload.brs?.let { json.encodeToJsonElement(it) } ?: JsonNull)
+        }
+      }
+      val body = obj.toString().toRequestBody(jsonMediaType)
+      val req = authBuilder(token, "/api/mobile/subjects/$id").patch(body).build()
+      executeJson<SubjectEnvelope>(req).subject
     }
 
   suspend fun createTask(token: String, payload: CreateTaskRequest): TaskDto =

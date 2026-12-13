@@ -33,6 +33,7 @@ class StudyHubRepository(
   private val api: StudyHubApi,
 ) {
   companion object {
+    const val OP_UPDATE_SUBJECT = "UPDATE_SUBJECT"
     const val OP_CREATE_TASK = "CREATE_TASK"
     const val OP_UPDATE_TASK = "UPDATE_TASK"
     const val OP_DELETE_TASK = "DELETE_TASK"
@@ -177,6 +178,11 @@ class StudyHubRepository(
 
   private suspend fun processOp(session: AuthSession, op: PendingOp) {
     when (op.opType) {
+      OP_UPDATE_SUBJECT -> {
+        val req = api.json.decodeFromString<UpdateSubjectRequest>(op.payloadJson)
+        val updated = api.updateSubject(session.token, op.entityId, req)
+        withContext(Dispatchers.IO) { db.upsertSubject(updated) }
+      }
       OP_CREATE_TASK -> {
         val req = api.json.decodeFromString<CreateTaskRequest>(op.payloadJson)
         val created = api.createTask(session.token, req)
@@ -250,6 +256,42 @@ class StudyHubRepository(
         api.deleteLecture(session.token, op.entityId)
       }
     }
+  }
+
+  suspend fun updateSubject(
+    subjectId: String,
+    sessionResult: String? = null,
+    sessionGrade: Int? = null,
+    sessionNote: String? = null,
+    includeSession: Boolean = false,
+    brs: BrsDataDto? = null,
+    includeBrs: Boolean = false,
+  ) {
+    val existing = _snapshot.value.subjects.firstOrNull { it.id == subjectId } ?: return
+    val next = existing.copy(
+      sessionResult = if (includeSession) sessionResult else existing.sessionResult,
+      sessionGrade = if (includeSession) {
+        if (sessionResult != null && sessionResult != "CREDIT") sessionGrade else null
+      } else existing.sessionGrade,
+      sessionNote = if (includeSession) {
+        if (sessionResult != null) sessionNote else null
+      } else existing.sessionNote,
+      brs = if (includeBrs) brs else existing.brs,
+    )
+    val req = UpdateSubjectRequest(
+      sessionResult = next.sessionResult,
+      sessionGrade = next.sessionGrade,
+      sessionNote = next.sessionNote,
+      brs = next.brs,
+      includeSession = includeSession,
+      includeBrs = includeBrs,
+    )
+    withContext(Dispatchers.IO) {
+      db.upsertSubject(next)
+      db.enqueueOp(OP_UPDATE_SUBJECT, subjectId, api.json.encodeToString(req))
+    }
+    refreshFromDb()
+    syncNow()
   }
 
   suspend fun toggleTaskDone(taskId: String) {

@@ -13,6 +13,7 @@ export const MOBILE_ATTACHMENT_SELECT = {
   noteId: true,
   lectureId: true,
   questionId: true,
+  commentId: true,
   examItemId: true,
   createdAt: true,
   subject: subj,
@@ -35,6 +36,7 @@ export type MobileAttachmentRow = FileRow & {
   noteId: string | null;
   lectureId: string | null;
   questionId: string | null;
+  commentId: string | null;
 };
 
 export function serializeMobileAttachment(row: MobileAttachmentRow) {
@@ -49,6 +51,7 @@ export function serializeMobileAttachment(row: MobileAttachmentRow) {
     noteId: row.noteId,
     lectureId: row.lectureId,
     questionId: row.questionId,
+    commentId: row.commentId,
     createdAt: new Date(row.createdAt).toISOString(),
     folder: placed.subject?.id ?? "loose",
     folderName: placed.subject?.name ?? "Не прикреплено",

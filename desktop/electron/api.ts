@@ -89,6 +89,15 @@ export const StudyHubApi = {
     return requestJson("/api/mobile/sync", { method: "GET" }, token);
   },
 
+  async updateSubject(token: string, id: string, payload: Record<string, unknown>): Promise<SubjectDto> {
+    const res = await requestJson<{ subject: SubjectDto }>(
+      `/api/mobile/subjects/${id}`,
+      { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) },
+      token,
+    );
+    return res.subject;
+  },
+
   async createTask(token: string, payload: Record<string, unknown>): Promise<TaskDto> {
     const res = await requestJson<{ task: TaskDto }>(
       "/api/mobile/tasks",

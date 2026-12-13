@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ru.studyhub.app.data.AuthSession
+import ru.studyhub.app.data.BrsHelper
 import ru.studyhub.app.data.DateHelpers
 import ru.studyhub.app.data.QuickTaskParsed
 import ru.studyhub.app.data.SrsEngine
@@ -78,8 +79,11 @@ fun HomeScreen(
   val weekCount = remember(weekGroups) { weekGroups.sumOf { it.items.size } }
   val exams = remember(snapshot.subjects) {
     snapshot.subjects
-      .filter { it.examDate != null && (DateHelpers.daysUntil(it.examDate) ?: -1L) >= 0L }
-      .sortedBy { DateHelpers.parseDateOnly(it.examDate) }
+      .filter { (it.examDate != null && (DateHelpers.daysUntil(it.examDate) ?: -1L) >= 0L) || BrsHelper.isSubjectClosed(it) }
+      .sortedWith(
+        compareBy<SubjectDto> { if (BrsHelper.isSubjectClosed(it)) 1 else 0 }
+          .thenBy { DateHelpers.parseDateOnly(it.examDate) ?: java.time.LocalDate.MAX },
+      )
   }
   val firstName = session.userName.trim().substringBefore(" ").ifBlank { "Студент" }
 
@@ -414,7 +418,8 @@ private fun TodayLessonsCard(events: List<TodayEventDto>) {
 @Composable
 private fun SessionExamsCard(exams: List<SubjectDto>) {
   val colors = StudyHubThemeColors.current
-  val firstDays = DateHelpers.daysUntil(exams.firstOrNull()?.examDate)
+  val firstOpen = exams.firstOrNull { !BrsHelper.isSubjectClosed(it) && it.examDate != null }
+  val firstDays = DateHelpers.daysUntil(firstOpen?.examDate)
   StudyCard {
     Row(
       modifier = Modifier
@@ -433,8 +438,9 @@ private fun SessionExamsCard(exams: List<SubjectDto>) {
       }
     }
 
-    exams.take(5).forEach { exam ->
+    exams.take(6).forEach { exam ->
       HorizontalDivider(color = colors.line)
+      val closed = BrsHelper.sessionBadgeText(exam.sessionResult, exam.sessionGrade)
       val progress = if (exam.questionsTotal > 0) {
         exam.questionsLearned.toFloat() / exam.questionsTotal.toFloat()
       } else {
@@ -449,6 +455,7 @@ private fun SessionExamsCard(exams: List<SubjectDto>) {
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
         ) {
           Text(
             text = exam.name,
@@ -460,11 +467,22 @@ private fun SessionExamsCard(exams: List<SubjectDto>) {
             modifier = Modifier.weight(1f),
           )
           Spacer(modifier = Modifier.width(8.dp))
-          Text(
-            text = DateHelpers.formatShortDate(exam.examDate),
-            style = MaterialTheme.typography.labelLarge,
-            color = colors.fg,
-          )
+          if (closed != null) {
+            Box(
+              modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(colors.success.copy(alpha = 0.14f))
+                .padding(horizontal = 7.dp, vertical = 2.dp),
+            ) {
+              Text("✓ $closed", style = MaterialTheme.typography.labelSmall, color = colors.success)
+            }
+          } else {
+            Text(
+              text = DateHelpers.formatShortDate(exam.examDate),
+              style = MaterialTheme.typography.labelLarge,
+              color = colors.fg,
+            )
+          }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           LinearProgressIndicator(

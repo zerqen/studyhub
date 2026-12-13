@@ -8,6 +8,29 @@ export interface MobileUserDto {
   avatarPath?: string | null;
 }
 
+export interface BrsThresholds {
+  credit?: number | null;
+  grade3?: number | null;
+  grade4?: number | null;
+  grade5?: number | null;
+}
+
+export interface BrsEntry {
+  id: string;
+  title: string;
+  points: number;
+  maxPoints?: number | null;
+  date?: string | null;
+  note?: string | null;
+}
+
+export interface BrsData {
+  enabled: boolean;
+  maxTotal: number;
+  thresholds: BrsThresholds;
+  entries: BrsEntry[];
+}
+
 export interface SubjectDto {
   id: string;
   name: string;
@@ -15,6 +38,10 @@ export interface SubjectDto {
   color: string;
   type: string;
   examDate?: string | null;
+  sessionResult?: string | null;
+  sessionGrade?: number | null;
+  sessionNote?: string | null;
+  brs?: BrsData | null;
   questionsTotal: number;
   questionsLearned: number;
   progress: number;
@@ -29,6 +56,14 @@ export interface SubtaskDto {
   dueDate?: string | null;
   note?: string | null;
   sortOrder: number;
+  updatedAt: string;
+}
+
+export interface TaskCommentDto {
+  id: string;
+  taskId: string;
+  content: string;
+  createdAt: string;
   updatedAt: string;
 }
 
@@ -47,6 +82,7 @@ export interface TaskDto {
   createdAt: string;
   updatedAt: string;
   subtasks: SubtaskDto[];
+  comments?: TaskCommentDto[];
 }
 
 export interface TodayEventDto {
@@ -116,6 +152,7 @@ export interface AttachmentDto {
   noteId?: string | null;
   lectureId?: string | null;
   questionId?: string | null;
+  commentId?: string | null;
   createdAt: string;
   folder: string;
   folderName: string;
@@ -125,6 +162,7 @@ export interface AttachmentDto {
 }
 
 export type PendingOpType =
+  | "UPDATE_SUBJECT"
   | "CREATE_TASK"
   | "UPDATE_TASK"
   | "DELETE_TASK"

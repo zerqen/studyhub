@@ -5,6 +5,8 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import androidx.core.database.sqlite.transaction
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 /**
  * Local SQLite database powering full offline mode, SRS flashcards, Calendar,
@@ -13,7 +15,13 @@ import androidx.core.database.sqlite.transaction
 class StudyHubDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
   companion object {
     private const val DB_NAME = "studyhub_offline.db"
-    private const val DB_VERSION = 5
+    private const val DB_VERSION = 6
+  }
+
+  private val json = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    explicitNulls = false
   }
 
   override fun onCreate(db: SQLiteDatabase) {
@@ -26,6 +34,10 @@ class StudyHubDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
         color TEXT NOT NULL,
         type TEXT NOT NULL,
         exam_date TEXT,
+        session_result TEXT,
+        session_grade INTEGER,
+        session_note TEXT,
+        brs_json TEXT,
         questions_total INTEGER NOT NULL DEFAULT 0,
         questions_learned INTEGER NOT NULL DEFAULT 0,
         progress INTEGER NOT NULL DEFAULT 0
@@ -98,6 +110,7 @@ class StudyHubDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
     createV2Tables(db)
     createV3Tables(db)
     createV4Tables(db)
+    createV6Tables(db)
   }
 
   override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -121,6 +134,19 @@ class StudyHubDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
         runCatching { db.execSQL(sql) }
       }
       db.execSQL("CREATE INDEX IF NOT EXISTS idx_attachments_subject ON attachments(subject_id)")
+    }
+    if (oldVersion < 6) {
+      val alterCols = listOf(
+        "ALTER TABLE subjects ADD COLUMN session_result TEXT",
+        "ALTER TABLE subjects ADD COLUMN session_grade INTEGER",
+        "ALTER TABLE subjects ADD COLUMN session_note TEXT",
+        "ALTER TABLE subjects ADD COLUMN brs_json TEXT",
+        "ALTER TABLE attachments ADD COLUMN comment_id TEXT",
+      )
+      for (sql in alterCols) {
+        runCatching { db.execSQL(sql) }
+      }
+      createV6Tables(db)
     }
   }
 
@@ -215,6 +241,7 @@ class StudyHubDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
         note_id TEXT,
         lecture_id TEXT,
         question_id TEXT,
+        comment_id TEXT,
         created_at TEXT NOT NULL,
         folder TEXT NOT NULL DEFAULT 'loose',
         folder_name TEXT NOT NULL DEFAULT 'Не прикреплено',
@@ -230,15 +257,32 @@ class StudyHubDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
     db.execSQL("CREATE INDEX IF NOT EXISTS idx_attachments_subject ON attachments(subject_id)")
   }
 
+  private fun createV6Tables(db: SQLiteDatabase) {
+    db.execSQL(
+      """
+      CREATE TABLE IF NOT EXISTS task_comments (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+      """.trimIndent(),
+    )
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_task_comments_task ON task_comments(task_id)")
+  }
+
   @Synchronized
   fun readSnapshot(): StudyHubSnapshot {
     val db = readableDatabase
     val subjects = mutableListOf<SubjectDto>()
     db.rawQuery(
-      "SELECT id, name, emoji, color, type, exam_date, questions_total, questions_learned, progress FROM subjects",
+      "SELECT id, name, emoji, color, type, exam_date, session_result, session_grade, session_note, brs_json, questions_total, questions_learned, progress FROM subjects",
       null,
     ).use { c ->
       while (c.moveToNext()) {
+        val brsRaw = c.getString(9)
+        val brs = brsRaw?.let { runCatching { json.decodeFromString<BrsDataDto>(it) }.getOrNull() }
         subjects += SubjectDto(
           id = c.getString(0),
           name = c.getString(1),
@@ -246,10 +290,31 @@ class StudyHubDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
           color = c.getString(3),
           type = c.getString(4),
           examDate = c.getString(5),
-          questionsTotal = c.getInt(6),
-          questionsLearned = c.getInt(7),
-          progress = c.getInt(8),
+          sessionResult = c.getString(6),
+          sessionGrade = if (c.isNull(7)) null else c.getInt(7),
+          sessionNote = c.getString(8),
+          brs = brs,
+          questionsTotal = c.getInt(10),
+          questionsLearned = c.getInt(11),
+          progress = c.getInt(12),
         )
+      }
+    }
+
+    val commentsByTask = mutableMapOf<String, MutableList<TaskCommentDto>>()
+    db.rawQuery(
+      "SELECT id, task_id, content, created_at, updated_at FROM task_comments ORDER BY created_at ASC",
+      null,
+    ).use { c ->
+      while (c.moveToNext()) {
+        val cm = TaskCommentDto(
+          id = c.getString(0),
+          taskId = c.getString(1),
+          content = c.getString(2),
+          createdAt = c.getString(3),
+          updatedAt = c.getString(4),
+        )
+        commentsByTask.getOrPut(cm.taskId) { mutableListOf() }.add(cm)
       }
     }
 
@@ -296,6 +361,7 @@ class StudyHubDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
           createdAt = c.getString(11),
           updatedAt = c.getString(12),
           subtasks = subtasksByTask[id].orEmpty(),
+          comments = commentsByTask[id].orEmpty(),
         )
       }
     }
@@ -378,7 +444,7 @@ class StudyHubDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
 
     val attachments = mutableListOf<AttachmentDto>()
     db.rawQuery(
-      "SELECT id, original_name, mime_type, size, subject_id, task_id, note_id, lecture_id, question_id, created_at, folder, folder_name, folder_color, folder_self_study, where_label FROM attachments ORDER BY created_at DESC",
+      "SELECT id, original_name, mime_type, size, subject_id, task_id, note_id, lecture_id, question_id, comment_id, created_at, folder, folder_name, folder_color, folder_self_study, where_label FROM attachments ORDER BY created_at DESC",
       null,
     ).use { c ->
       while (c.moveToNext()) {
@@ -392,12 +458,13 @@ class StudyHubDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
           noteId = c.getString(6),
           lectureId = c.getString(7),
           questionId = c.getString(8),
-          createdAt = c.getString(9),
-          folder = c.getString(10),
-          folderName = c.getString(11),
-          folderColor = c.getString(12),
-          folderSelfStudy = c.getInt(13) == 1,
-          whereLabel = c.getString(14),
+          commentId = c.getString(9),
+          createdAt = c.getString(10),
+          folder = c.getString(11),
+          folderName = c.getString(12),
+          folderColor = c.getString(13),
+          folderSelfStudy = c.getInt(14) == 1,
+          whereLabel = c.getString(15),
         )
       }
     }
@@ -459,29 +526,19 @@ class StudyHubDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
     writableDatabase.transaction {
       delete("subjects", null, null)
       for (s in subjects) {
-        insert(
-          "subjects",
-          null,
-          ContentValues().apply {
-            put("id", s.id)
-            put("name", s.name)
-            put("emoji", s.emoji)
-            put("color", s.color)
-            put("type", s.type)
-            put("exam_date", s.examDate)
-            put("questions_total", s.questionsTotal)
-            put("questions_learned", s.questionsLearned)
-            put("progress", s.progress)
-          },
-        )
+        insertSubjectRow(this, s)
       }
 
+      delete("task_comments", null, null)
       delete("subtasks", null, null)
       delete("tasks", null, null)
       for (t in tasks) {
         insertTaskRow(this, t)
         for (st in t.subtasks) {
           insertSubtaskRow(this, st)
+        }
+        for (cm in t.comments) {
+          insertTaskCommentRow(this, cm)
         }
       }
 
@@ -582,17 +639,25 @@ class StudyHubDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
   }
 
   @Synchronized
+  fun upsertSubject(s: SubjectDto) {
+    writableDatabase.transaction { insertSubjectRow(this, s) }
+  }
+
+  @Synchronized
   fun upsertTask(task: TaskDto) {
     writableDatabase.transaction {
       insertTaskRow(this, task)
       delete("subtasks", "task_id = ?", arrayOf(task.id))
       for (st in task.subtasks) insertSubtaskRow(this, st)
+      delete("task_comments", "task_id = ?", arrayOf(task.id))
+      for (cm in task.comments) insertTaskCommentRow(this, cm)
     }
   }
 
   @Synchronized
   fun deleteTaskLocal(taskId: String) {
     writableDatabase.transaction {
+      delete("task_comments", "task_id = ?", arrayOf(taskId))
       delete("subtasks", "task_id = ?", arrayOf(taskId))
       delete("tasks", "id = ?", arrayOf(taskId))
     }
@@ -650,10 +715,12 @@ class StudyHubDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
   @Synchronized
   fun remapTaskId(oldId: String, serverTask: TaskDto) {
     writableDatabase.transaction {
+      delete("task_comments", "task_id = ?", arrayOf(oldId))
       delete("subtasks", "task_id = ?", arrayOf(oldId))
       delete("tasks", "id = ?", arrayOf(oldId))
       insertTaskRow(this, serverTask)
       for (st in serverTask.subtasks) insertSubtaskRow(this, st)
+      for (cm in serverTask.comments) insertTaskCommentRow(this, cm)
       execSQL("UPDATE pending_ops SET entity_id = ? WHERE entity_id = ?", arrayOf(serverTask.id, oldId))
     }
   }
@@ -673,6 +740,7 @@ class StudyHubDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
       delete("subjects", null, null)
       delete("tasks", null, null)
       delete("subtasks", null, null)
+      delete("task_comments", null, null)
       delete("today_events", null, null)
       delete("calendar_events", null, null)
       delete("questions", null, null)
@@ -803,12 +871,51 @@ class StudyHubDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
         put("note_id", a.noteId)
         put("lecture_id", a.lectureId)
         put("question_id", a.questionId)
+        put("comment_id", a.commentId)
         put("created_at", a.createdAt)
         put("folder", a.folder)
         put("folder_name", a.folderName)
         put("folder_color", a.folderColor)
         put("folder_self_study", if (a.folderSelfStudy) 1 else 0)
         put("where_label", a.whereLabel)
+      },
+      SQLiteDatabase.CONFLICT_REPLACE,
+    )
+  }
+
+  private fun insertSubjectRow(db: SQLiteDatabase, s: SubjectDto) {
+    db.insertWithOnConflict(
+      "subjects",
+      null,
+      ContentValues().apply {
+        put("id", s.id)
+        put("name", s.name)
+        put("emoji", s.emoji)
+        put("color", s.color)
+        put("type", s.type)
+        put("exam_date", s.examDate)
+        put("session_result", s.sessionResult)
+        if (s.sessionGrade != null) put("session_grade", s.sessionGrade) else putNull("session_grade")
+        put("session_note", s.sessionNote)
+        put("brs_json", s.brs?.let { json.encodeToString(it) })
+        put("questions_total", s.questionsTotal)
+        put("questions_learned", s.questionsLearned)
+        put("progress", s.progress)
+      },
+      SQLiteDatabase.CONFLICT_REPLACE,
+    )
+  }
+
+  private fun insertTaskCommentRow(db: SQLiteDatabase, cm: TaskCommentDto) {
+    db.insertWithOnConflict(
+      "task_comments",
+      null,
+      ContentValues().apply {
+        put("id", cm.id)
+        put("task_id", cm.taskId)
+        put("content", cm.content)
+        put("created_at", cm.createdAt)
+        put("updated_at", cm.updatedAt)
       },
       SQLiteDatabase.CONFLICT_REPLACE,
     )

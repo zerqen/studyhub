@@ -71,6 +71,7 @@ import ru.studyhub.app.data.TaskDto
 import ru.studyhub.app.data.TaskKind
 import ru.studyhub.app.data.TaskPriority
 import ru.studyhub.app.ui.components.AttachmentRowItem
+import ru.studyhub.app.ui.components.MarkdownMathText
 import ru.studyhub.app.ui.components.readPickedUriBytes
 import ru.studyhub.app.ui.theme.StudyHubThemeColors
 
@@ -334,6 +335,7 @@ fun TaskDetailSheet(
   task: TaskDto,
   subjects: List<SubjectDto>,
   attachments: List<AttachmentDto> = emptyList(),
+  allAttachments: List<AttachmentDto> = emptyList(),
   busyAttachmentId: String? = null,
   isUploading: Boolean = false,
   isAttachmentCached: (AttachmentDto) -> Boolean = { false },
@@ -620,6 +622,54 @@ fun TaskDetailSheet(
             onOpen = { onOpenAttachment(file) },
             onDelete = if (onDeleteAttachment != null) ({ onDeleteAttachment(file.id) }) else null,
           )
+        }
+      }
+
+      HorizontalDivider(color = colors.line)
+
+      Text(
+        text = "Комментарии (${task.comments.size})",
+        style = MaterialTheme.typography.titleMedium,
+        color = colors.fg,
+      )
+      if (task.comments.isEmpty()) {
+        Text(
+          text = "Комментариев пока нет",
+          style = MaterialTheme.typography.bodyMedium,
+          color = colors.muted,
+        )
+      } else {
+        task.comments.forEach { comment ->
+          val commentFiles = allAttachments.filter { it.commentId == comment.id }
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(12.dp))
+              .background(colors.subtle.copy(alpha = 0.55f))
+              .border(1.dp, colors.line, RoundedCornerShape(12.dp))
+              .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            if (comment.createdAt.isNotBlank()) {
+              Text(
+                text = DateHelpers.formatShortDate(comment.createdAt),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.muted,
+              )
+            }
+            MarkdownMathText(
+              markdown = comment.content,
+              baseStyle = MaterialTheme.typography.bodyMedium,
+            )
+            commentFiles.forEach { cFile ->
+              AttachmentRowItem(
+                attachment = cFile,
+                isCached = isAttachmentCached(cFile),
+                isBusy = busyAttachmentId == cFile.id,
+                onOpen = { onOpenAttachment(cFile) },
+              )
+            }
+          }
         }
       }
 

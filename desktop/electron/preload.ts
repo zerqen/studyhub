@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { DesktopPrefs, DesktopState } from "./types";
+import type { BrsData, DesktopPrefs, DesktopState } from "./types";
 
 const api = {
   getState: (): Promise<DesktopState> => ipcRenderer.invoke("state:get"),
@@ -12,6 +12,11 @@ const api = {
   login: (email: string, password: string): Promise<void> => ipcRenderer.invoke("auth:login", email, password),
   logout: (): Promise<void> => ipcRenderer.invoke("auth:logout"),
   syncNow: (): Promise<void> => ipcRenderer.invoke("sync:now"),
+
+  updateSubject: (
+    subjectId: string,
+    patch: { sessionResult?: string | null; sessionGrade?: number | null; sessionNote?: string | null; brs?: BrsData | null },
+  ): Promise<void> => ipcRenderer.invoke("subject:update", subjectId, patch),
 
   toggleTask: (taskId: string): Promise<void> => ipcRenderer.invoke("task:toggle", taskId),
   postponeTask: (taskId: string): Promise<void> => ipcRenderer.invoke("task:postpone", taskId),

@@ -275,6 +275,8 @@ private fun StudyHubRoot(vm: MainViewModel = viewModel()) {
                   onOpenAttachment = openAttachment,
                   onUploadFile = vm::uploadAttachment,
                   onDeleteAttachment = vm::deleteAttachment,
+                  onUpdateSubjectSession = vm::updateSubjectSession,
+                  onUpdateSubjectBrs = vm::updateSubjectBrs,
                 )
                 AppTab.CALENDAR -> CalendarScreen(
                   session = state.session,
@@ -307,11 +309,12 @@ private fun StudyHubRoot(vm: MainViewModel = viewModel()) {
           }
 
           if (selectedTask != null) {
-            val taskAttachments = state.snapshot.attachments.filter { it.taskId == selectedTask.id }
+            val taskAttachments = state.snapshot.attachments.filter { it.taskId == selectedTask.id && it.commentId == null }
             TaskDetailSheet(
               task = selectedTask,
               subjects = state.snapshot.subjects,
               attachments = taskAttachments,
+              allAttachments = state.snapshot.attachments,
               busyAttachmentId = busyAttachmentId,
               isUploading = uploadingKey == "task:${selectedTask.id}",
               isAttachmentCached = vm::isAttachmentCached,

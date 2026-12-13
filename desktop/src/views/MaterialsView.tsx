@@ -1,9 +1,12 @@
 import { useMemo, useState } from "react";
-import { ArrowLeft, ChevronDown, ChevronUp, Pin, Plus, Sigma } from "lucide-react";
-import type { AttachmentDto, DesktopState, LectureDto, NoteDto, SubjectDto, TaskDto } from "../../electron/types";
+import { ArrowLeft, Award, CheckCircle2, ChevronDown, ChevronUp, Pin, Plus, Sigma } from "lucide-react";
+import type { AttachmentDto, BrsData, DesktopState, LectureDto, NoteDto, SubjectDto, TaskDto } from "../../electron/types";
 import { AttachmentList } from "../components/AttachmentList";
+import { BrsSection } from "../components/BrsSection";
 import { FormulaSheetModal } from "../components/FormulaSheetModal";
 import { MarkdownView } from "../components/MarkdownView";
+import { SessionCloseModal } from "../components/SessionCloseModal";
+import { brsSummary, defaultBrs, formatPoints, isPhysicsSubject, sessionBadgeText } from "../lib/brs";
 import { formatShortDate } from "../lib/date";
 
 export function MaterialsView({
@@ -21,6 +24,7 @@ export function MaterialsView({
   onRevealAttachment,
   onUploadSubjectFile,
   onDeleteAttachment,
+  onUpdateSubject,
 }: {
   state: DesktopState;
   selectedSubjectId: string | null;
@@ -36,13 +40,18 @@ export function MaterialsView({
   onRevealAttachment: (att: AttachmentDto) => void;
   onUploadSubjectFile: (subjectId: string) => void;
   onDeleteAttachment: (att: AttachmentDto) => void;
+  onUpdateSubject: (
+    subjectId: string,
+    patch: { sessionResult?: string | null; sessionGrade?: number | null; sessionNote?: string | null; brs?: BrsData | null },
+  ) => void;
 }) {
   const { snapshot, cachedAttachmentIds } = state;
   const cachedSet = useMemo(() => new Set(cachedAttachmentIds), [cachedAttachmentIds]);
   const [section, setSection] = useState<"subjects" | "notes" | "lectures">("subjects");
-  const [subjectTab, setSubjectTab] = useState<"lectures" | "notes" | "files" | "tasks" | "questions">("lectures");
+  const [subjectTab, setSubjectTab] = useState<"lectures" | "notes" | "files" | "tasks" | "questions" | "brs">("lectures");
   const [expandedQ, setExpandedQ] = useState<string | null>(null);
   const [formulaSubject, setFormulaSubject] = useState<SubjectDto | null>(null);
+  const [sessionModalSubject, setSessionModalSubject] = useState<SubjectDto | null>(null);
   const [lectureFilter, setLectureFilter] = useState<string>("");
 
   const subjectsById = useMemo(() => new Map(snapshot.subjects.map((s) => [s.id, s])), [snapshot.subjects]);
@@ -54,6 +63,9 @@ export function MaterialsView({
     const files = snapshot.attachments.filter((a) => a.folder === selectedSubject.id || a.subjectId === selectedSubject.id);
     const tasks = snapshot.tasks.filter((t) => t.subjectId === selectedSubject.id && t.status !== "CANCELLED");
     const questions = snapshot.questions.filter((q) => q.subjectId === selectedSubject.id);
+    const showBrs = Boolean(selectedSubject.brs?.enabled || isPhysicsSubject(selectedSubject.name));
+    const brsInfo = selectedSubject.brs?.enabled ? brsSummary(selectedSubject.brs) : null;
+    const closedBadge = sessionBadgeText(selectedSubject.sessionResult, selectedSubject.sessionGrade);
 
     return (
       <div className="space-y-4">
@@ -67,21 +79,62 @@ export function MaterialsView({
               <ArrowLeft className="h-4 w-4" />
             </button>
             <div>
-              <h1 className="heading text-2xl">{selectedSubject.emoji} {selectedSubject.name}</h1>
-              {selectedSubject.examDate ? (
-                <p className="text-xs text-muted">Экзамен: {formatShortDate(selectedSubject.examDate)}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="heading text-2xl">{selectedSubject.emoji} {selectedSubject.name}</h1>
+                {closedBadge ? (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-success/15 px-2 py-0.5 text-xs font-semibold text-success">
+                    <CheckCircle2 className="h-3 w-3" />
+                    {closedBadge}
+                  </span>
+                ) : null}
+              </div>
+              {selectedSubject.examDate || selectedSubject.sessionNote ? (
+                <p className="text-xs text-muted">
+                  {[
+                    selectedSubject.examDate ? `Экзамен: ${formatShortDate(selectedSubject.examDate)}` : null,
+                    selectedSubject.sessionNote,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
               ) : null}
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setFormulaSubject(selectedSubject)}
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent-soft px-3.5 text-sm font-medium text-accent hover:opacity-90"
-          >
-            <Sigma className="h-4 w-4" />
-            Лист формул
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSessionModalSubject(selectedSubject)}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-sm font-medium ${
+                closedBadge ? "border-success/40 bg-success/10 text-success" : "border-line bg-surface hover:border-accent/50"
+              }`}
+            >
+              <CheckCircle2 className="h-4 w-4" />
+              {closedBadge ? "Статус к сессии" : "Закрыть к сессии"}
+            </button>
+            {!showBrs ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateSubject(selectedSubject.id, {
+                    brs: selectedSubject.brs ? { ...selectedSubject.brs, enabled: true } : defaultBrs(),
+                  });
+                  setSubjectTab("brs");
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-sm font-medium hover:border-accent/50"
+              >
+                <Award className="h-4 w-4" /> Включить БРС
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => setFormulaSubject(selectedSubject)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent-soft px-3.5 text-sm font-medium text-accent hover:opacity-90"
+            >
+              <Sigma className="h-4 w-4" />
+              Лист формул
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-2">
@@ -91,6 +144,7 @@ export function MaterialsView({
             ["files", `Файлы (${files.length})`],
             ["tasks", `Задачи (${tasks.length})`],
             ["questions", `Вопросы (${questions.length})`],
+            ...(showBrs ? [["brs", brsInfo ? `БРС (${formatPoints(brsInfo.total)})` : "БРС"]] : []),
           ].map(([id, label]) => (
             <button
               key={id}
@@ -240,12 +294,28 @@ export function MaterialsView({
           </div>
         ) : null}
 
+        {subjectTab === "brs" && showBrs ? (
+          <BrsSection
+            color={selectedSubject.color}
+            initial={selectedSubject.brs}
+            onSave={(brs) => onUpdateSubject(selectedSubject.id, { brs })}
+          />
+        ) : null}
+
         {formulaSubject ? (
           <FormulaSheetModal
             subject={formulaSubject}
             lectures={lectures}
             questions={questions}
             onClose={() => setFormulaSubject(null)}
+          />
+        ) : null}
+
+        {sessionModalSubject ? (
+          <SessionCloseModal
+            subject={sessionModalSubject}
+            onClose={() => setSessionModalSubject(null)}
+            onSave={(patch) => onUpdateSubject(sessionModalSubject.id, patch)}
           />
         ) : null}
       </div>
@@ -300,22 +370,35 @@ export function MaterialsView({
           <div className="card p-8 text-center text-sm text-muted">Предметов пока нет</div>
         ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {snapshot.subjects.map((sub) => (
-              <button
-                key={sub.id}
-                type="button"
-                onClick={() => onSelectSubject(sub.id)}
-                className="card flex items-center gap-3 p-4 text-left hover:border-accent/40"
-              >
-                <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-subtle text-xl">{sub.emoji}</span>
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-semibold">{sub.name}</div>
-                  <div className="text-xs text-muted">
-                    Вопросов изучено {sub.questionsLearned}/{sub.questionsTotal} · прогресс {sub.progress}%
+            {snapshot.subjects.map((sub) => {
+              const closed = sessionBadgeText(sub.sessionResult, sub.sessionGrade);
+              const brs = sub.brs?.enabled ? brsSummary(sub.brs) : null;
+              return (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => onSelectSubject(sub.id)}
+                  className="card flex items-center gap-3 p-4 text-left hover:border-accent/40"
+                >
+                  <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-subtle text-xl">{sub.emoji}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate font-semibold">{sub.name}</span>
+                      {closed ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-success/15 px-1.5 py-0.5 text-[11px] font-semibold text-success">
+                          <CheckCircle2 className="h-3 w-3" />
+                          {closed}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="text-xs text-muted">
+                      Вопросов изучено {sub.questionsLearned}/{sub.questionsTotal} · прогресс {sub.progress}%
+                      {brs ? ` · БРС ${formatPoints(brs.total)}/${formatPoints(brs.maxTotal)}` : ""}
+                    </div>
                   </div>
-                </div>
-              </button>
-            ))}
+                </button>
+              );
+            })}
           </div>
         )
       ) : null}

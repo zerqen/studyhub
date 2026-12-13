@@ -7,6 +7,7 @@ import { MAX_FILE_BYTES, QUICK_ADD_SHORTCUT } from "./constants";
 import type { DesktopStore } from "./store";
 import type {
   AttachmentDto,
+  BrsData,
   DesktopPrefs,
   DesktopState,
   LectureDto,
@@ -216,6 +217,11 @@ export class DesktopRepository {
     const resolveId = (id: string) => this.remappedIds.get(id) ?? id;
 
     switch (op.opType) {
+      case "UPDATE_SUBJECT": {
+        const updated = await StudyHubApi.updateSubject(token, op.entityId, op.payload);
+        data.subjects = data.subjects.map((s) => (s.id === updated.id ? updated : s));
+        return;
+      }
       case "CREATE_TASK": {
         const created = await StudyHubApi.createTask(token, op.payload);
         this.remappedIds.set(op.entityId, created.id);
@@ -302,6 +308,28 @@ export class DesktopRepository {
         return;
       }
     }
+  }
+
+  updateSubject(
+    subjectId: string,
+    patch: { sessionResult?: string | null; sessionGrade?: number | null; sessionNote?: string | null; brs?: BrsData | null },
+  ): void {
+    const data = this.store.getData();
+    const subject = data.subjects.find((s) => s.id === subjectId);
+    if (!subject) return;
+    if (patch.sessionResult !== undefined) {
+      subject.sessionResult = patch.sessionResult;
+      subject.sessionGrade = patch.sessionResult && patch.sessionResult !== "CREDIT" ? (patch.sessionGrade ?? null) : null;
+      subject.sessionNote = patch.sessionResult ? (patch.sessionNote ?? null) : null;
+    } else {
+      if (patch.sessionGrade !== undefined) subject.sessionGrade = patch.sessionGrade;
+      if (patch.sessionNote !== undefined) subject.sessionNote = patch.sessionNote;
+    }
+    if (patch.brs !== undefined) {
+      subject.brs = patch.brs;
+    }
+    this.enqueueOp("UPDATE_SUBJECT", subjectId, patch as Record<string, unknown>);
+    void this.syncNow().catch(() => undefined);
   }
 
   toggleTaskDone(taskId: string): void {

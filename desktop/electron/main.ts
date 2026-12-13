@@ -167,6 +167,8 @@ function registerIpc(): void {
   ipcMain.handle("auth:logout", () => repo.logout());
   ipcMain.handle("sync:now", () => repo.syncNow());
 
+  ipcMain.handle("subject:update", (_e, id: string, patch) => repo.updateSubject(id, patch));
+
   ipcMain.handle("task:toggle", (_e, id: string) => repo.toggleTaskDone(id));
   ipcMain.handle("task:postpone", (_e, id: string) => repo.postponeTaskToTomorrow(id));
   ipcMain.handle("task:create", (_e, input) => repo.createTask(input));

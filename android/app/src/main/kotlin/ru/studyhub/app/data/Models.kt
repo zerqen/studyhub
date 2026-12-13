@@ -76,6 +76,32 @@ data class LoginResponse(
 )
 
 @Serializable
+data class BrsThresholdsDto(
+  val credit: Double? = null,
+  val grade3: Double? = null,
+  val grade4: Double? = null,
+  val grade5: Double? = null,
+)
+
+@Serializable
+data class BrsEntryDto(
+  val id: String,
+  val title: String,
+  val points: Double,
+  val maxPoints: Double? = null,
+  val date: String? = null,
+  val note: String? = null,
+)
+
+@Serializable
+data class BrsDataDto(
+  val enabled: Boolean = true,
+  val maxTotal: Double = 100.0,
+  val thresholds: BrsThresholdsDto = BrsThresholdsDto(),
+  val entries: List<BrsEntryDto> = emptyList(),
+)
+
+@Serializable
 data class SubjectDto(
   val id: String,
   val name: String,
@@ -83,10 +109,27 @@ data class SubjectDto(
   val color: String = "#2d5bd2",
   val type: String = "EXAM",
   val examDate: String? = null,
+  val sessionResult: String? = null,
+  val sessionGrade: Int? = null,
+  val sessionNote: String? = null,
+  val brs: BrsDataDto? = null,
   val questionsTotal: Int = 0,
   val questionsLearned: Int = 0,
   val progress: Int = 0,
 )
+
+@Serializable
+data class UpdateSubjectRequest(
+  val sessionResult: String? = null,
+  val sessionGrade: Int? = null,
+  val sessionNote: String? = null,
+  val brs: BrsDataDto? = null,
+  val includeSession: Boolean = false,
+  val includeBrs: Boolean = false,
+)
+
+@Serializable
+data class SubjectEnvelope(val subject: SubjectDto)
 
 @Serializable
 data class SubtaskDto(
@@ -98,6 +141,15 @@ data class SubtaskDto(
   val dueDate: String? = null,
   val note: String? = null,
   val sortOrder: Int = 0,
+  val updatedAt: String = "",
+)
+
+@Serializable
+data class TaskCommentDto(
+  val id: String,
+  val taskId: String,
+  val content: String,
+  val createdAt: String = "",
   val updatedAt: String = "",
 )
 
@@ -117,6 +169,7 @@ data class TaskDto(
   val createdAt: String = "",
   val updatedAt: String = "",
   val subtasks: List<SubtaskDto> = emptyList(),
+  val comments: List<TaskCommentDto> = emptyList(),
 )
 
 @Serializable
@@ -211,6 +264,7 @@ data class AttachmentDto(
   val noteId: String? = null,
   val lectureId: String? = null,
   val questionId: String? = null,
+  val commentId: String? = null,
   val createdAt: String = "",
   val folder: String = "loose",
   val folderName: String = "Не прикреплено",
